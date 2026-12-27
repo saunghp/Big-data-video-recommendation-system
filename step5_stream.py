@@ -13,6 +13,8 @@ For every "like" that arrives from Kafka:
        and the rest take the place of movies that the user dismisses
 
 An "unlike" event removes the like, and then does the same with the likes that are left.
+A "picks" event has several likes and removals from the "choose movies" page. They are
+saved and ranked together, so the page updates once.
 A "refresh" event only makes the list again. It is sent when a guest has likes but no
 list, and after a retrain.
 
@@ -42,7 +44,10 @@ from likes import create_likes_table
 KAFKA = os.environ.get("KAFKA_SERVERS", "localhost:9092")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 TOPIC = "events"
-EVENT_SCHEMA = "user_id INT, movie_id INT, type STRING, ts LONG, liked_at LONG"
+EVENT_SCHEMA = (
+    "user_id INT, movie_id INT, type STRING, ts LONG, liked_at LONG, "
+    "liked ARRAY<INT>, removed ARRAY<INT>"
+)
 
 RECENT_LIKES = 20  # how many of the latest likes affect the result
 DECAY = 0.85  # each older like counts 15% less than the one after it
@@ -105,8 +110,26 @@ def parse_events(events):
         )
         .select("e.*", "offset")
         .filter("user_id IS NOT NULL AND ts IS NOT NULL")
-        .filter("type = 'refresh' OR (type IN ('like', 'unlike') AND movie_id IS NOT NULL)")
+        .filter(
+            "type IN ('refresh', 'picks') OR (type IN ('like', 'unlike') AND movie_id IS NOT NULL)"
+        )
     )
+
+
+def clicks(events):
+    """One (guest, movie, time of the like) per click. The time is None for a removal."""
+    for e in events:
+        guest = e["user_id"]
+        if e["type"] == "like":
+            yield guest, e["movie_id"], e["liked_at"] or e["ts"]
+        elif e["type"] == "unlike":
+            yield guest, e["movie_id"], None
+        elif e["type"] == "picks":
+            for movie in e["removed"] or []:
+                yield guest, movie, None
+            liked = e["liked"] or []
+            for i, movie in enumerate(liked):  # the last pick is the newest like
+                yield guest, movie, e["ts"] - (len(liked) - 1 - i)
 
 
 def load_ranking_data(conn, liked):
@@ -170,18 +193,18 @@ def make_batch_handler(store, args):
             if not events:
                 return
             # Only the last click on each movie counts
-            changes = {(e["user_id"], e["movie_id"]): e for e in events if e["type"] != "refresh"}
-            likes = [e for e in changes.values() if e["type"] == "like"]
-            unlikes = [e for e in changes.values() if e["type"] == "unlike"]
+            changes = {(guest, movie): liked_at for guest, movie, liked_at in clicks(events)}
+            likes = [(*key, liked_at) for key, liked_at in changes.items() if liked_at is not None]
+            unlikes = [key for key, liked_at in changes.items() if liked_at is None]
             conn.cursor().executemany(
                 "DELETE FROM likes WHERE user_id = %s AND movie_id = %s",
-                [(e["user_id"], e["movie_id"]) for e in unlikes],
+                unlikes,
             )
             # Saving the same like twice changes nothing, so a retry is safe
             conn.cursor().executemany(
                 """INSERT INTO likes VALUES (%s, %s, to_timestamp(%s / 1000.0))
                    ON CONFLICT (user_id, movie_id) DO UPDATE SET liked_at = excluded.liked_at""",
-                [(e["user_id"], e["movie_id"], e["liked_at"] or e["ts"]) for e in likes],
+                likes,
             )
             liked = {}
             for user, movie in conn.execute(

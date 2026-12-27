@@ -26,7 +26,7 @@ from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Query, R
 from fastapi import Path as PathParam
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from guests import (
     KEEP_DAYS,
@@ -37,6 +37,7 @@ from guests import (
     lock_guests,
 )
 from likes import create_dismissed_table, create_likes_table
+from starters import KNOWN, MOODS, fits, starters
 
 COOKIE = "__Host-guest"  # browsers only accept this name for a secure cookie of this one site
 # The addresses of the website. Other sites may not change anything for a guest
@@ -73,6 +74,7 @@ async def lifespan(app):
 
 app = FastAPI(title="Video Recommendation API", lifespan=lifespan)
 
+
 def query(sql, params=()):
     with pool.connection() as conn:
         return conn.execute(sql, params).fetchall()
@@ -99,13 +101,16 @@ def get_popular(limit, hide=(), genre=None):
     return [tidy(r) for r in rows]
 
 
-def get_top_rated(limit, hide=()):
+def get_top_rated(limit, hide=(), mood=None):
     """The best weighted average, so a few high ratings are not enough to be on top."""
+    _, _, wanted, unwanted = MOODS[mood] if mood else (None,) * 4
     rows = query(
         """SELECT m.movie_id, m.title, m.genres, m.tmdb_id
            FROM popular_movies p JOIN movies m USING (movie_id)
-           WHERE p.movie_id <> ALL(%s) ORDER BY p.avg_rating DESC, p.rank LIMIT %s""",
-        (list(hide), limit),
+           WHERE p.movie_id <> ALL(%s)
+             AND (%s::text[] IS NULL OR (m.genres && %s::text[] AND NOT m.genres && %s::text[]))
+           ORDER BY p.avg_rating DESC, p.rank LIMIT %s""",
+        (list(hide), wanted, wanted, unwanted, limit),
     )
     return [tidy(r) for r in rows]
 
@@ -230,12 +235,20 @@ def current_guest(response: Response, code: Annotated[str | None, Cookie(alias=C
 
 Guest = Annotated[int | None, Depends(current_guest)]
 MovieId = Annotated[int, PathParam(ge=1, le=2_000_000_000)]
+# Any other word counts as no mood, so a mood from an old tab can't break the page
+Mood = Annotated[str | None, BeforeValidator(lambda mood: mood if mood in MOODS else None)]
+Id = Annotated[int, Field(ge=1, le=2_000_000_000)]
 me = APIRouter(prefix="/me", dependencies=[Depends(check_site)])
 
 
 class Like(BaseModel):
-    movie_id: int = Field(ge=1, le=2_000_000_000)
+    movie_id: Id
     liked_at: int | None = Field(default=None, ge=0)  # Undo sends the time of the old like
+
+
+class Picks(BaseModel):
+    liked: list[Id] = Field(max_length=1000)  # the last one counts as the newest like
+    removed: list[Id] = Field(max_length=1000)
 
 
 def check_movie(movie_id):
@@ -243,28 +256,49 @@ def check_movie(movie_id):
         raise HTTPException(404, "Movie not found")
 
 
-@me.post("/likes", status_code=202)
-def like(body: Like, response: Response, guest: Guest):
-    """Send a like to Kafka. Spark picks it up and updates the recommendations."""
-    check_movie(body.movie_id)
+def send_likes(response, guest, movies, event_type, ts, **data):
+    """Send an event that likes these movies. The first one creates the guest."""
     code = None
     if guest is None:  # Spark only accepts likes from guests that exist
         with pool.connection() as conn:
             guest, code = create_guest(conn)
-    ts = now_ms()
-    liked_at = ts if body.liked_at is None else min(body.liked_at, ts)
-    if not send_and_wait("like", guest, ts, movie_id=body.movie_id, liked_at=liked_at):
+    if not send_and_wait(event_type, guest, ts, **data):
         if code:
             with pool.connection() as conn:
                 delete_guests(conn, [guest])
         raise HTTPException(503, "Kafka is not running")
     with pool.connection() as conn:  # liking a movie cancels "Not interested"
         conn.execute(
-            "DELETE FROM dismissed WHERE user_id = %s AND movie_id = %s", (guest, body.movie_id)
+            "DELETE FROM dismissed WHERE user_id = %s AND movie_id = ANY(%s)", (guest, movies)
         )
     if code:
         set_cookie(response, code)
+
+
+@me.post("/likes", status_code=202)
+def like(body: Like, response: Response, guest: Guest):
+    """Send a like to Kafka. Spark picks it up and updates the recommendations."""
+    check_movie(body.movie_id)
+    ts = now_ms()
+    liked_at = ts if body.liked_at is None else min(body.liked_at, ts)
+    data = {"movie_id": body.movie_id, "liked_at": liked_at}
+    send_likes(response, guest, [body.movie_id], "like", ts, **data)
     return {"ts": ts, "liked_at": liked_at}
+
+
+@me.post("/picks", status_code=202)
+def save_picks(body: Picks, response: Response, guest: Guest):
+    """Several likes and removals as one event, so that the page updates once."""
+    liked = list(dict.fromkeys(body.liked))
+    removed = [m for m in dict.fromkeys(body.removed) if m not in liked]
+    if not liked and (guest is None or not removed):
+        raise HTTPException(422, "There is nothing to save")
+    known = query("SELECT count(*) AS n FROM movies WHERE movie_id = ANY(%s)", (liked,))
+    if known[0]["n"] != len(liked):
+        raise HTTPException(404, "Movie not found")
+    ts = now_ms()
+    send_likes(response, guest, liked, "picks", ts, liked=liked, removed=removed)
+    return {"ts": ts}
 
 
 @me.get("/likes")
@@ -343,10 +377,11 @@ def delete_my_data(response: Response, guest: Guest):
     response.delete_cookie(COOKIE, secure=True, httponly=True, samesite="lax")
 
 
-def get_recommendations(guest, limit=10):
+def get_recommendations(guest, limit=10, mood=None):
     """
-    Guests with likes get the live list first, then the saved one, then popular movies,
-    until the list is full. Everybody else gets the top rated movies.
+    Guests with likes get the live list first, then the saved one, until the list is full.
+    Gaps are filled with top rated movies: first from the mood, if there is one, and then
+    from all movies. Everybody else gets the top rated movies.
     """
     # Read these in this order. The stream commits the likes and last_event together, after
     # the new list is in Redis, so the likes and the list are at least as new as last_event.
@@ -374,11 +409,13 @@ def get_recommendations(guest, limit=10):
                 refreshing = ask_for_list(guest) or refreshing
             fill("als", saved)
         if len(movies) < limit:
-            fill("popular", get_popular(limit, hide))
+            if mood:
+                fill("mood", get_top_rated(limit, hide, mood))
+            fill("top_rated", get_top_rated(limit, hide))
     else:
         fill("top_rated", get_top_rated(limit, hide))
     return {
-        "source": sources[0] if sources else "popular",
+        "source": sources[0] if sources else "top_rated",
         "movies": movies,
         "liked": liked,
         "dismissed": dismissed,
@@ -388,14 +425,15 @@ def get_recommendations(guest, limit=10):
 
 
 @me.get("/recommendations")
-def recommendations(guest: Guest, limit: int = Query(10, ge=1, le=50)):
-    return {"guest": guest is not None, **get_recommendations(guest, limit)}
+def recommendations(guest: Guest, mood: Mood = None, limit: int = Query(10, ge=1, le=50)):
+    return {"guest": guest is not None, **get_recommendations(guest, limit, mood)}
 
 
 @me.get("/rows")
-def home_rows(guest: Guest):
-    """The rows under the top picks. No movie is repeated, rated, liked or dismissed."""
-    picks = get_recommendations(guest)
+def home_rows(guest: Guest, mood: Mood = None):
+    """The rows around the top picks. No movie is repeated, rated, liked or dismissed."""
+    picks = get_recommendations(guest, 50, mood)
+    ranked, picks["movies"] = picks["movies"], picks["movies"][:10]
     hide = {*movie_ids("rated_movies", guest), *picks["liked"], *picks["dismissed"]}
     hide |= {m["movie_id"] for m in picks["movies"]}
     rows = []
@@ -406,6 +444,11 @@ def home_rows(guest: Guest):
             rows.append({"id": row_id, "title": title, "movies": movies})
             hide.update(m["movie_id"] for m in movies)
 
+    if mood:  # the guest's own ranking after the top picks, and then the top rated ones
+        best = {m["movie_id"]: m for m in ranked if fits(mood, m["genres"])}
+        more = get_top_rated(ROW_SIZE, {*hide, *best}, mood)
+        add("mood", MOODS[mood][1], [*best.values(), *more])
+
     for movie_id in picks["liked"][:2]:  # the newest likes come first
         try:
             found = similar(movie_id, limit=20)
@@ -413,8 +456,7 @@ def home_rows(guest: Guest):
             continue  # the movie is no longer in the data
         add(f"liked-{movie_id}", f"Because you liked {found['movie']['title']}", found["similar"])
 
-    if picks["source"] != "popular":  # otherwise the top picks are already the popular movies
-        add("popular", "Popular with everyone", get_popular(ROW_SIZE, hide))
+    add("popular", "Popular with everyone", get_popular(ROW_SIZE, hide))
 
     # IMAX is a screen format, not a genre
     genres = Counter(g for m in picks["movies"] for g in m["genres"] if g != "IMAX")
@@ -423,10 +465,30 @@ def home_rows(guest: Guest):
     return rows
 
 
-@app.get("/popular")
-def popular(limit: int = Query(10, ge=1, le=100)):
-    """The most rated movies."""
-    return get_popular(limit)
+@app.get("/moods")
+def moods():
+    return [{"key": key, "name": name} for key, (name, *_) in MOODS.items()]
+
+
+@app.get("/starters")
+def starter_movies(mood: Mood = None):
+    """Well-known movies from different genres and periods, for new visitors to pick from."""
+    rows = query(
+        """SELECT m.movie_id, m.title, m.genres, m.tmdb_id
+           FROM popular_movies p JOIN movies m USING (movie_id)
+           WHERE p.num_ratings >= %s ORDER BY p.rank""",
+        (KNOWN,),
+    )
+    return starters([tidy(r) for r in rows], mood)
+
+
+@app.get("/top-rated")
+def top_rated(mood: Mood = None, limit: int = Query(10, ge=1, le=50)):
+    """Shown when Spark takes too long."""
+    movies = get_top_rated(limit, mood=mood)
+    if len(movies) < limit:
+        movies += get_top_rated(limit - len(movies), [m["movie_id"] for m in movies])
+    return movies
 
 
 @app.get("/movies")

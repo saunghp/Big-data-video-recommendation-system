@@ -7,13 +7,15 @@ import Button from "@mui/material/Button";
 import Skeleton from "@mui/material/Skeleton";
 import Typography from "@mui/material/Typography";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { Activity, useEffect, useState } from "react";
 import Banner from "./banner";
 import MovieCard from "./card";
+import Chooser from "./choose/chooser";
+import Finding from "./finding";
 import { grid, GRID_SIZES } from "./grid";
 import MovieRow, { LoadingRow } from "./row";
 import { ApiDown } from "./shell";
-import { useStore, type Movie } from "./store";
+import { likedIds, useStore, type Movie } from "./store";
 import { shortTitle } from "./title";
 
 /** The movie's description: undefined while it loads, null if there is none. */
@@ -39,11 +41,9 @@ function Hero({ movie }: { movie: Movie }) {
   const overview = useOverview(movie);
   const reason = movie.because
     ? `Because you liked ${shortTitle(movie.because)}`
-    : source === "top_rated"
+    : source === "top_rated" || source === "mood"
       ? "Top rated by MovieLens users"
-      : source === "popular"
-        ? "Popular with everyone"
-        : "Your top match, based on people with similar taste";
+      : "Your top match, based on people with similar taste";
   return (
     <Banner
       movie={movie}
@@ -118,7 +118,9 @@ function SearchResults() {
 }
 
 function HomeView() {
-  const { recs, recsStatus, rows, dismissed } = useStore();
+  const { recs, recsStatus, rows, dismissed, mood, welcomed, finding } = useStore();
+  const hasLikes = useStore((s) => likedIds(s).size > 0);
+  if (finding) return <Finding />;
   if (recsStatus === "failed") return <ApiDown />;
   if (!recs) {
     return (
@@ -129,16 +131,21 @@ function HomeView() {
     );
   }
 
+  if (!recs.guest && !hasLikes && !welcomed) return <Chooser first />;
+
+  const moodRow = rows?.find((row) => row.id === "mood");
   const [top, ...rest] = recs.movies.filter((movie) => !dismissed.includes(movie.movie_id));
   return (
     <>
       {top && <Hero movie={top} />}
+      {moodRow && <MovieRow title={moodRow.title} movies={moodRow.movies} />}
+      {mood && !rows && <LoadingRow />}
       <MovieRow
-        title={recs.source === "top_rated" ? "Top rated" : recs.source === "popular" ? "Popular with everyone" : "Top picks"}
+        title={recs.source === "top_rated" || recs.source === "mood" ? "Top rated" : "Top picks"}
         movies={rest}
       />
       {rows ? (
-        rows.map((row) => (
+        rows.filter((row) => row !== moodRow).map((row) => (
           <MovieRow
             key={row.id}
             title={shortTitle(row.title)}
@@ -155,5 +162,13 @@ function HomeView() {
 
 export default function Home() {
   const searching = useStore((s) => s.query.length >= 2);
-  return searching ? <SearchResults /> : <HomeView />;
+  return (
+    <>
+      {searching && <SearchResults />}
+      {/* Kept while searching, so that a new visitor doesn't lose their picks */}
+      <Activity mode={searching ? "hidden" : "visible"}>
+        <HomeView />
+      </Activity>
+    </>
+  );
 }

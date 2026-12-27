@@ -145,7 +145,8 @@ function Credit() {
 /** What every page shares: the header, the footer and messages. */
 export default function Shell({ children }: { children: React.ReactNode }) {
   const start = useStore((s) => s.start);
-  const updating = useStore((s) => s.pending.length > 0 || !!s.recs?.refreshing);
+  // While movies are being found, the home page says so itself
+  const updating = useStore((s) => !s.finding && (s.pending.length > 0 || !!s.recs?.refreshing));
   const message = useStore((s) => s.message);
   const clearMessage = useStore((s) => s.clearMessage);
   const undo = useStore((s) => s.undo);

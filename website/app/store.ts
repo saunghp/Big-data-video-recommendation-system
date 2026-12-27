@@ -10,7 +10,7 @@ export type Movie = {
 };
 type Recommendations = {
   guest: boolean; // false until the first like or dismissal is saved
-  source: "live" | "als" | "popular" | "top_rated";
+  source: "live" | "als" | "mood" | "top_rated";
   movies: Movie[];
   liked: number[];
   dismissed: number[];
@@ -19,6 +19,14 @@ type Recommendations = {
 };
 export type Row = { id: string; title: string; movies: Movie[] };
 export type LikedMovie = Movie & { liked_at: number };
+
+/** After choosing movies: waiting until Spark has made the list for them. */
+type Finding = {
+  ts: number; // when the choices were sent
+  slow: boolean; // it takes too long, so the page shows other movies
+  instead: Movie[] | null; // these. Null while loading, empty if they can't be loaded
+  ready: boolean; // the list has arrived after all
+};
 
 /** A like, or a removed like, that is not in the recommendations yet. */
 type Change = {
@@ -41,6 +49,9 @@ type State = {
   dismissed: number[]; // "Not interested", including what is still being saved
   undo: UndoOffer | null;
   message: string;
+  mood: string | null; // the key of a mood, for this browser tab only
+  welcomed: boolean; // has chosen movies or skipped that, so don't ask again
+  finding: Finding | null;
 
   query: string;
   list: Movie[]; // search results
@@ -53,6 +64,9 @@ type State = {
   loadLikes: () => Promise<void>;
   setDismissed: (movie: Movie, dismissed: boolean) => Promise<void>;
   clearUndo: () => void;
+  choose: (mood: string | null, picked: Movie[], unpicked: Movie[]) => Promise<boolean>;
+  skip: (mood: string | null) => void;
+  showFound: () => void;
   deleteData: () => Promise<void>;
   clearMessage: () => void;
 };
@@ -67,6 +81,8 @@ async function call<T>(path: string, options?: RequestInit): Promise<T> {
 const FAST_MS = 250; // how often to look for an update, for the first 5 seconds
 const SLOW_MS = 1000; // after that
 const GIVE_UP_MS = 30_000;
+const FALLBACK_MS = 5000; // how long "Finding movies for you" shows before other movies do
+const STOP_FINDING_MS = 600_000;
 let polling = false;
 let waitingSince = 0; // the newest change
 let rowsRequest = 0;
@@ -85,6 +101,24 @@ function save<T>(path: string, options: () => RequestInit) {
   return saved;
 }
 
+/** Remember something in the browser, or forget it if there is no value. */
+function remember(storage: "localStorage" | "sessionStorage", key: string, value: string | null) {
+  try {
+    if (value === null) window[storage].removeItem(key);
+    else window[storage].setItem(key, value);
+  } catch {
+    // Storage is blocked, so this only lasts until the page is reloaded
+  }
+}
+
+function recall(storage: "localStorage" | "sessionStorage", key: string) {
+  try {
+    return window[storage].getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 const without = (ids: number[], id: number) => ids.filter((other) => other !== id);
 
 /** What the guest likes, including clicks that Spark has not finished yet. */
@@ -98,21 +132,44 @@ export function likedIds({ recs, pending }: Pick<State, "recs" | "pending">) {
 }
 
 export const useStore = create<State>((set, get) => {
+  const withMood = (path: string) => (get().mood ? `${path}?mood=${get().mood}` : path);
+
+  function setMood(mood: string | null) {
+    remember("sessionStorage", "mood", mood);
+    remember("localStorage", "welcomed", "yes");
+    rowsRequest++; // answers for the old mood arrive too late
+    recsRequest++;
+    set({ mood, welcomed: true, rows: null });
+  }
+
+  // Spark needs too long. Show other movies, and offer the real list when it arrives
+  async function fallBack(ts: number) {
+    const update = (change: Partial<Finding>) =>
+      set((s) => (s.finding?.ts === ts ? { finding: { ...s.finding, ...change } } : {}));
+    if (get().finding?.ts !== ts) return;
+    update({ slow: true });
+    update({ instead: await call<Movie[]>(withMood("/top-rated")).catch(() => []) });
+  }
+
   // Keeps the old rows if this fails. The top picks work without them.
   async function loadRows() {
     const request = ++rowsRequest;
-    const rows = await call<Row[]>("/me/rows").catch(() => get().rows ?? []);
+    const rows = await call<Row[]>(withMood("/me/rows")).catch(() => get().rows ?? []);
     if (request === rowsRequest) set({ rows }); // ignore answers that arrive too late
   }
 
-  async function loadRecs() {
+  async function loadRecs(newRows = false) {
     const request = ++recsRequest;
     try {
-      const recs = await call<Recommendations>("/me/recommendations");
+      const recs = await call<Recommendations>(withMood("/me/recommendations"));
       if (request !== recsRequest) return; // a newer request has taken over
       const ids = (r: Recommendations | null) => r && `${r.movies.map((m) => m.movie_id)}|${r.liked}|${r.dismissed}`;
       const changed = ids(recs) !== ids(get().recs);
+      const { finding } = get();
+      const found = !!finding && !finding.ready && recs.last_event >= finding.ts;
       set((s) => ({
+        // Movies that are already on the page are not replaced without asking
+        finding: found ? (finding.slow ? { ...finding, ready: true } : null) : s.finding,
         recs,
         recsStatus: "ready",
         pending: s.pending.filter(({ ts }) => !ts || ts > recs.last_event),
@@ -121,7 +178,7 @@ export const useStore = create<State>((set, get) => {
           ...[...changing].filter(([, change]) => change.dismissed).map(([id]) => id),
         ],
       }));
-      if (changed) loadRows();
+      if (changed || found || newRows) loadRows();
       if (recs.refreshing) waitForUpdate();
     } catch {
       if (request === recsRequest) set({ recsStatus: "failed" });
@@ -134,9 +191,11 @@ export const useStore = create<State>((set, get) => {
     polling = true;
     waitingSince = Date.now();
     const waited = () => Date.now() - waitingSince;
-    const waiting = () => get().pending.length > 0 || get().recs?.refreshing;
-    while (waiting() && waited() < GIVE_UP_MS) {
-      await new Promise((done) => setTimeout(done, waited() < 5000 ? FAST_MS : SLOW_MS));
+    const finding = () => !!get().finding && !get().finding?.ready;
+    const waiting = () => get().pending.length > 0 || get().recs?.refreshing || finding();
+    while (waiting() && waited() < (finding() ? STOP_FINDING_MS : GIVE_UP_MS)) {
+      const pause = waited() < 5000 ? FAST_MS : waited() < GIVE_UP_MS ? SLOW_MS : 5 * SLOW_MS;
+      await new Promise((done) => setTimeout(done, pause));
       await loadRecs();
     }
     polling = false;
@@ -181,11 +240,15 @@ export const useStore = create<State>((set, get) => {
     dismissed: [],
     undo: null,
     message: "",
+    mood: null,
+    welcomed: false,
+    finding: null,
     query: "",
     list: [],
     listStatus: "ready",
 
     start: () => {
+      set({ mood: recall("sessionStorage", "mood"), welcomed: !!recall("localStorage", "welcomed") });
       loadRecs();
     },
 
@@ -270,10 +333,58 @@ export const useStore = create<State>((set, get) => {
 
     clearUndo: () => set({ undo: null }),
 
+    // Sends all changes as one event, so the recommendations update once
+    choose: async (mood, picked, unpicked) => {
+      const liked = likedIds(get());
+      const added = picked.filter((movie) => !liked.has(movie.movie_id));
+      const removed = unpicked.filter((movie) => liked.has(movie.movie_id));
+      set({ undo: null, message: "" });
+      if (added.length === 0 && removed.length === 0) {
+        setMood(mood);
+        loadRecs(true);
+        return true;
+      }
+      const ids = (movies: Movie[]) => movies.map((movie) => movie.movie_id);
+      try {
+        const { ts } = await save<{ ts: number }>("/me/picks", () => ({
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ liked: ids(added), removed: ids(removed) }),
+        }));
+        setMood(mood);
+        const changed = new Set(ids([...added, ...removed]));
+        set((s) => ({
+          finding: { ts, slow: false, instead: null, ready: false },
+          pending: [
+            ...s.pending.filter((change) => !changed.has(change.movie.movie_id)),
+            ...removed.map((movie) => ({ movie, liked: false, likedAt: null, ts })),
+            ...added.map((movie, i) => ({ movie, liked: true, likedAt: ts - (added.length - 1 - i), ts })),
+          ],
+        }));
+        setTimeout(() => fallBack(ts), FALLBACK_MS);
+        waitingSince = Date.now();
+        waitForUpdate();
+        return true;
+      } catch {
+        set({ message: "Your movies weren't saved. Check that the API and Kafka are running." });
+        return false;
+      }
+    },
+
+    skip: (mood) => {
+      setMood(mood);
+      loadRecs(true);
+    },
+
+    showFound: () => set({ finding: null }),
+
     deleteData: async () => {
       const before = get().pending;
       try {
         await save("/me", () => ({ method: "DELETE" }));
+        remember("sessionStorage", "mood", null);
+        remember("localStorage", "welcomed", null);
+        set({ mood: null, welcomed: false, finding: null });
         set((s) => ({ undo: null, message: "", likes: null, pending: s.pending.filter((change) => !before.includes(change)) }));
         await loadRecs();
       } catch {

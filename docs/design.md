@@ -57,6 +57,16 @@ The filled heart removes a like on every page, and `/likes` lists all of them. T
 - Undo sends the like again with its old time, so it returns to its old place.
 - For guests with 20 or more likes, the model may already know the removed like. That influence stays until the next retrain, and a retrain that is already running may still include it.
 
+### Choosing movies
+
+A new visitor to the home page chooses a mood, and then at least 3 movies. "Choose again" on the My likes page opens the same steps with the current likes ticked.
+
+- **Moods** are sets of genres in `starters.py`, such as Comedy for "Something funny". The mood stays in the browser tab and is sent with each request. It is not saved with the guest.
+- **Movies to pick:** 24 with 50 or more ratings. Half match the mood and half are varied, and each period from before 1970 to the 2010s gets its turn. A search box finds the rest.
+- **One event:** `POST /me/picks` sends all new and removed likes as one `picks` event, so Spark saves them together and the page updates once. Only the differences are sent, so old likes keep their dates.
+- **Waiting:** the website shows "Finding movies for you". After 5 seconds it shows top rated movies from the mood instead. If the real list arrives later, a small message offers it, so the page never changes while someone is using it. It keeps looking for 10 minutes.
+- **Skip** leads to the top rated movies. The browser remembers that, and a link to a movie page is never interrupted.
+
 ### Guests
 
 There is no login. The first like or dismissal creates a guest, so people who only look around leave nothing behind.
@@ -98,9 +108,10 @@ If any step before the link moves fails, the live lists stay as they were. The l
 |---|---|---|
 | 1 | Redis (`live`) | The guest liked something since the last retrain, or has fewer than 20 likes |
 | 2 | PostgreSQL (`als`) | The guest was in the last training run |
-| 3 | PostgreSQL (`popular`) | The lists above are too short |
+| 3 | PostgreSQL (`mood`) | The lists above are too short, and the visitor chose a mood |
+| 4 | PostgreSQL (`top_rated`) | The lists above are too short |
 
-Visitors without likes get the top rated movies (`top_rated`) instead. These use a weighted average, so a few high ratings are not enough. If a guest comes back after the live list has expired, the API sends a `refresh` event and the website waits for the new list.
+`mood` has the top rated movies that fit the mood, and `top_rated` has those from all movies. This matters for guests who only like rare movies, because those have no similar movies. Visitors without likes get `top_rated` at once. Both use a weighted average, so a few high ratings are not enough. If a guest comes back after the live list has expired, the API sends a `refresh` event and the website waits for the new list.
 
 The website shows 10 movies. Redis and PostgreSQL keep up to 50 per guest, so there is something to show when movies are hidden. If one source runs out, the next one fills the gap. Movies that the guest has liked or dismissed are skipped, and none is repeated.
 
@@ -114,14 +125,16 @@ Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie o
 
 ### Home page rows
 
-`GET /me/rows` returns the rows under the top picks, in this order:
+`GET /me/rows` returns the rows around the top picks, in this order:
 
 | Row | Movies |
 |---|---|
+| Something funny for you | Only if the visitor chose a mood, and shown above the top picks. The guest's own ranking after the top 10, limited to movies that fit the mood, and then top rated movies from the mood |
 | Because you liked ... | Similar movies, one row for each of the two newest likes |
-| Popular with everyone | The most rated movies. Left out when the top picks are already these |
+| Popular with everyone | The most rated movies |
 | Popular in a genre | The most rated movies in the two genres that appear most in the top picks |
 
+- The mood never changes the order of the guest's own list. It only adds the row, and fills a list that is too short.
 - No movie appears twice, and movies that the guest has liked or dismissed are hidden.
 - Rows hold up to 12 movies. Rows with fewer than 5 are left out.
 - The rows are a separate request, because the website checks the recommendations several times a second after a like. It loads the rows again only when the recommendations or likes change.

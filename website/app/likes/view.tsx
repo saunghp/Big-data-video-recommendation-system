@@ -11,11 +11,12 @@ import Skeleton from "@mui/material/Skeleton";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import MovieCard from "../card";
 import { grid, GRID_SIZES } from "../grid";
 import { ApiDown } from "../shell";
-import { likedIds, useStore } from "../store";
+import { useStore } from "../store";
+import { useLikedMovies } from "./use-liked";
 
 function ResetChoices() {
   const deleteData = useStore((s) => s.deleteData);
@@ -66,33 +67,26 @@ function Loading() {
 }
 
 export default function LikesView() {
-  const { recs, recsStatus, pending, likes, likesFailed, dismissed, loadLikes } = useStore();
-  const saved = recs?.liked.join();
-  useEffect(() => {
-    if (saved) loadLikes(); // again whenever Spark has saved or removed a like
-  }, [saved, loadLikes]);
-
-  if (recsStatus === "failed" || (likesFailed && !likes)) return <ApiDown />;
-
-  const liked = likedIds({ recs, pending });
-  const loaded = likes ?? [];
-  // Likes that Spark has not saved yet are only known here
-  const fresh = pending
-    .filter((change) => change.liked && !loaded.some((movie) => movie.movie_id === change.movie.movie_id))
-    .map((change) => ({ ...change.movie, liked_at: change.likedAt ?? 0 }));
-  const movies = [...fresh, ...loaded]
-    .filter((movie) => liked.has(movie.movie_id))
-    .sort((a, b) => b.liked_at - a.liked_at);
+  const dismissed = useStore((s) => s.dismissed);
+  const { movies, count, status } = useLikedMovies();
+  if (status === "failed") return <ApiDown />;
 
   return (
     <>
-      <Stack direction="row" sx={{ mb: 3, gap: 2, minHeight: 40, alignItems: "center", justifyContent: "space-between" }}>
+      <Stack direction="row" sx={{ mb: 3, columnGap: 2, rowGap: 1.5, minHeight: 40, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
         <Typography variant="h2" component="h1">
           My likes
         </Typography>
-        {(liked.size > 0 || dismissed.length > 0) && <ResetChoices />}
+        <Stack direction="row" sx={{ gap: 1 }}>
+          {count > 0 && (
+            <Button component={Link} href="/choose" variant="outlined" color="inherit">
+              Choose again
+            </Button>
+          )}
+          {(count > 0 || dismissed.length > 0) && <ResetChoices />}
+        </Stack>
       </Stack>
-      {!recs || (movies.length === 0 && (liked.size > 0 || (recs.refreshing && pending.length === 0))) ? (
+      {status === "loading" ? (
         <Loading />
       ) : movies.length === 0 ? (
         <>
@@ -100,8 +94,8 @@ export default function LikesView() {
             You haven&apos;t liked any movies yet. Press the heart on a movie you enjoy, and your recommendations will
             follow your taste.
           </Typography>
-          <Button component={Link} href="/" variant="contained" size="large">
-            Find movies to like
+          <Button component={Link} href="/choose" variant="contained" size="large">
+            Choose movies you like
           </Button>
         </>
       ) : (
