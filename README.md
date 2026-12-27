@@ -40,6 +40,7 @@ flowchart LR
 - **Real-time:** each like re-ranks that guest's list, from the first like on. Spark processes the stream, and plain Python does the ranking: one list is only a few hundred sums, so starting a Spark job for it took far longer than the sums.
 - **Guests:** there is no login. The first like or "Not interested" creates a guest, whose secret code is kept in a secure cookie. PostgreSQL only stores the code's hash.
 - **New visitors** choose a mood and at least 3 movies they like, and get their own list in about a second. They can skip this and see the top rated movies.
+- **Demo profiles** at `/demo/family` show what four real MovieLens users liked, next to what ALS recommends to them.
 - **Privacy:** no names, emails or locations. Guests can delete their data at any time, and it is deleted after 90 days without a visit.
 - **If Redis is down,** the API falls back to PostgreSQL.
 
@@ -70,7 +71,7 @@ Logs are in `logs/`. Press Ctrl+C to stop.
 | `evaluate.py` | Compare ALS with the baseline for the results page |
 | `step3_save_to_db.py` | Save results to PostgreSQL |
 | `step4_api.py` | FastAPI service |
-| `starters.py` | The moods and the movies that new visitors can pick from |
+| `starters.py` | The moods, the movies that new visitors can pick from, and the demo profiles |
 | `step5_stream.py` | Real-time updates |
 | `retrain.py` | Daily offline retraining |
 | `likes.py` | The tables that keep likes and dismissed movies |

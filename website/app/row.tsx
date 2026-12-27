@@ -26,12 +26,13 @@ type Props = {
   title: string;
   movies: Movie[];
   genre?: string; // the row is about this genre
+  viewOnly?: boolean; // for the demo profiles, which are not about this visitor
 };
 
 /** Movies that scroll sideways: swipe, use the arrows, or press Tab. */
-export default function MovieRow({ title, movies, genre }: Props) {
+export default function MovieRow({ title, movies, genre, viewOnly }: Props) {
   const dismissed = useStore((s) => s.dismissed);
-  const visible = movies.filter((movie) => !dismissed.includes(movie.movie_id));
+  const visible = movies.filter((movie) => viewOnly || !dismissed.includes(movie.movie_id));
   const list = useRef<HTMLUListElement>(null);
   const [canScroll, setCanScroll] = useState({ left: false, right: false });
   const headingId = useId();
@@ -89,7 +90,7 @@ export default function MovieRow({ title, movies, genre }: Props) {
       >
         {visible.map((movie) => (
           <Box component="li" key={movie.movie_id} sx={{ width: CARD_WIDTH, flexShrink: 0, scrollSnapAlign: "start" }}>
-            <MovieCard movie={movie} genre={genre} sizes="(max-width: 548px) 100vw, (max-width: 808px) 50vw, 340px" />
+            <MovieCard movie={movie} genre={genre} viewOnly={viewOnly} sizes="(max-width: 548px) 100vw, (max-width: 808px) 50vw, 340px" />
           </Box>
         ))}
       </Box>

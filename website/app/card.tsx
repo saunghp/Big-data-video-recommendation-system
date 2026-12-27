@@ -61,9 +61,10 @@ type Props = {
   sizes: string; // how wide the card is on screen
   genre?: string; // named first, for a row about this genre
   leaves?: boolean; // removing the like takes the card out of the list
+  viewOnly?: boolean; // no buttons, for the demo profiles
 };
 
-export default function MovieCard({ movie, sizes, genre, leaves }: Props) {
+export default function MovieCard({ movie, sizes, genre, leaves, viewOnly }: Props) {
   const liked = useLiked(movie);
   const dismissed = useDismissed(movie);
   const canDismiss = useCanDismiss(movie);
@@ -108,44 +109,46 @@ export default function MovieCard({ movie, sizes, genre, leaves }: Props) {
             {title}
           </Typography>
         </ButtonBase>
-        <Box sx={ACTIONS}>
-          <Tooltip title={dismissed ? "Undo not interested" : "Not interested"}>
-            <span>
-              <IconButton
-                data-dismiss
-                data-stay={dismissed || undefined}
-                onClick={(e) => {
-                  if (e.detail > 1) return; // a double click would also dismiss the next card
-                  if (!dismissed) focusNeighbour(e.currentTarget, "dismiss");
-                  setDismissed(movie, !dismissed);
-                }}
-                disabled={!canDismiss}
-                aria-label={dismissed ? `Undo not interested in ${title}` : `Not interested in ${title}`}
-                sx={ACTION}
-              >
-                {dismissed ? <Undo /> : <NotInterested />}
-              </IconButton>
-            </span>
-          </Tooltip>
-          <Tooltip title={liked ? "Remove like" : "Like"}>
-            <span>
-              <IconButton
-                data-like
-                data-stay={liked || undefined}
-                onClick={(e) => {
-                  if (e.detail > 1) return; // a double click would also undo the first click
-                  if (liked && leaves) focusNeighbour(e.currentTarget, "like");
-                  if (liked) unlike(movie);
-                  else like(movie);
-                }}
-                aria-label={liked ? `Remove like of ${title}` : `Like ${title}`}
-                sx={{ ...ACTION, color: liked ? "primary.main" : ACTION.color }}
-              >
-                {liked ? <Favorite /> : <FavoriteBorder />}
-              </IconButton>
-            </span>
-          </Tooltip>
-        </Box>
+        {!viewOnly && (
+          <Box sx={ACTIONS}>
+            <Tooltip title={dismissed ? "Undo not interested" : "Not interested"}>
+              <span>
+                <IconButton
+                  data-dismiss
+                  data-stay={dismissed || undefined}
+                  onClick={(e) => {
+                    if (e.detail > 1) return; // a double click would also dismiss the next card
+                    if (!dismissed) focusNeighbour(e.currentTarget, "dismiss");
+                    setDismissed(movie, !dismissed);
+                  }}
+                  disabled={!canDismiss}
+                  aria-label={dismissed ? `Undo not interested in ${title}` : `Not interested in ${title}`}
+                  sx={ACTION}
+                >
+                  {dismissed ? <Undo /> : <NotInterested />}
+                </IconButton>
+              </span>
+            </Tooltip>
+            <Tooltip title={liked ? "Remove like" : "Like"}>
+              <span>
+                <IconButton
+                  data-like
+                  data-stay={liked || undefined}
+                  onClick={(e) => {
+                    if (e.detail > 1) return; // a double click would also undo the first click
+                    if (liked && leaves) focusNeighbour(e.currentTarget, "like");
+                    if (liked) unlike(movie);
+                    else like(movie);
+                  }}
+                  aria-label={liked ? `Remove like of ${title}` : `Like ${title}`}
+                  sx={{ ...ACTION, color: liked ? "primary.main" : ACTION.color }}
+                >
+                  {liked ? <Favorite /> : <FavoriteBorder />}
+                </IconButton>
+              </span>
+            </Tooltip>
+          </Box>
+        )}
       </Box>
       <Typography variant="body2" sx={{ mt: 1 }}>
         {[movie.year, ...genres.slice(0, 2)].filter(Boolean).join(", ")}

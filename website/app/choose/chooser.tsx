@@ -12,6 +12,7 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { useEffect, useId, useRef, useState } from "react";
 import { SHADE, TEXT_SHADOW } from "../card";
+import DemoLink from "../demo/link";
 import Poster from "../poster";
 import { LoadingRow } from "../row";
 import { ApiDown } from "../shell";
@@ -229,6 +230,7 @@ export default function Chooser({ first = false, likes = [], onDone }: Props) {
             go("pick");
           }}
         />
+        {first && <DemoLink />}
       </Box>
     );
   }

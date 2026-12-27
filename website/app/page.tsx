@@ -11,6 +11,7 @@ import { Activity, useEffect, useState } from "react";
 import Banner from "./banner";
 import MovieCard from "./card";
 import Chooser from "./choose/chooser";
+import DemoLink from "./demo/link";
 import Finding from "./finding";
 import { grid, GRID_SIZES } from "./grid";
 import MovieRow, { LoadingRow } from "./row";
@@ -156,6 +157,7 @@ function HomeView() {
       ) : (
         <LoadingRow />
       )}
+      <DemoLink />
     </>
   );
 }

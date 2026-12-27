@@ -139,6 +139,16 @@ Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie o
 - Rows hold up to 12 movies. Rows with fewer than 5 are left out.
 - The rows are a separate request, because the website checks the recommendations several times a second after a like. It loads the rows again only when the recommendations or likes change.
 
+### Demo profiles
+
+`/demo/family`, `/demo/crime`, `/demo/scifi` and `/demo/romance` each show one MovieLens user: 8 movies they rated 4 stars or higher, and their top 10 from the last training run.
+
+- The four users are listed in `starters.py`. The API only accepts those names, never a user id.
+- The profiles are view only. They have no like or hide buttons, and nothing is saved.
+- They were chosen because they differ: each has more than 100 ratings, and no movie was in two of the four top 10s when they were chosen. A retrain can change the lists.
+- The favourites were picked to fit the profile's name, so they are not everything that the user likes.
+- They belong to ml-latest-small. With another dataset the same ids are other people, so the API checks that the user has rated all 8 movies, and otherwise says the profile does not exist.
+
 ### Movie pages
 
 `/movie/{id}` uses the MovieLens id. Next.js renders it on the server from two sources:

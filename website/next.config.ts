@@ -7,6 +7,7 @@ const nextConfig: NextConfig = {
   partialPrefetching: true,
   // The browser only talks to this site, so the guest cookie belongs to one address
   rewrites: async () => [{ source: "/backend/:path*", destination: `${API}/:path*` }],
+  redirects: async () => [{ source: "/demo", destination: "/demo/family", permanent: false }],
   turbopack: {
     rules: {
       "*.css": {

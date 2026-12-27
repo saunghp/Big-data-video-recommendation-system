@@ -37,7 +37,7 @@ from guests import (
     lock_guests,
 )
 from likes import create_dismissed_table, create_likes_table
-from starters import KNOWN, MOODS, fits, starters
+from starters import KNOWN, MOODS, PROFILES, fits, starters
 
 COOKIE = "__Host-guest"  # browsers only accept this name for a secure cookie of this one site
 # The addresses of the website. Other sites may not change anything for a guest
@@ -489,6 +489,29 @@ def top_rated(mood: Mood = None, limit: int = Query(10, ge=1, le=50)):
     if len(movies) < limit:
         movies += get_top_rated(limit - len(movies), [m["movie_id"] for m in movies])
     return movies
+
+
+@app.get("/demo/{name}")
+def demo_profile(name: str):
+    """A MovieLens user to look at. Only the names in PROFILES work, so no other user can be seen."""
+    if name not in PROFILES:
+        raise HTTPException(404, "There is no such demo profile")
+    title, user, favourites = PROFILES[name]
+    rated = movie_ids("rated_movies", user)
+    if not set(favourites) <= set(rated):  # in other datasets, this id is somebody else
+        raise HTTPException(404, "The demo profiles need the ml-latest-small data")
+    rows = query(
+        """SELECT movie_id, title, genres, tmdb_id FROM movies
+           WHERE movie_id = ANY(%s) ORDER BY array_position(%s, movie_id)""",
+        (favourites, favourites),
+    )
+    return {
+        "name": title,
+        "ratings": len(rated),
+        "favourites": [tidy(r) for r in rows],
+        "recommended": get_saved(user)[:10],
+        "profiles": [{"key": key, "name": p[0]} for key, p in PROFILES.items()],
+    }
 
 
 @app.get("/movies")

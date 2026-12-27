@@ -1,5 +1,5 @@
 """
-The moods, and the well-known movies that a new visitor can pick from.
+The moods, the well-known movies that a new visitor can pick from, and the demo profiles.
 
 A mood is only a set of genres. The website sends its key with each request, and it is
 never saved with the guest's data.
@@ -16,6 +16,14 @@ MOODS = {
     # Not "Animation", because that includes films like South Park
     "family": ("Family time", "For family time", ["Children"], ["Horror"]),
     "moving": ("Moving stories", "Moving stories for you", ["Drama"], ["Action", "Comedy", "Horror", "Sci-Fi", "Thriller"]),
+}
+# Four users of ml-latest-small, each with more than 100 ratings and a different taste.
+# key: (name, MovieLens user, some of the movies that they rated 4 stars or higher)
+PROFILES = {
+    "family": ("Family movies", 104, [595, 1148, 4306, 745, 41566, 38038, 588, 6377]),
+    "crime": ("Crime", 405, [288, 32587, 296, 1213, 1206, 111, 55820, 1089]),
+    "scifi": ("Sci-fi", 210, [2571, 260, 1527, 60069, 72998, 112852, 1196, 1270]),
+    "romance": ("Romance", 563, [1035, 6732, 899, 134393, 597, 912, 595, 4447]),
 }
 KNOWN = 50  # a movie with this many ratings counts as well known
 STARTERS = 24
