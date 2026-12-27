@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import BackButton from "../back-button";
 import LikesView from "./view";
 
 export const metadata: Metadata = {
@@ -7,5 +8,10 @@ export const metadata: Metadata = {
 };
 
 export default function LikesPage() {
-  return <LikesView />;
+  return (
+    <>
+      <BackButton />
+      <LikesView />
+    </>
+  );
 }

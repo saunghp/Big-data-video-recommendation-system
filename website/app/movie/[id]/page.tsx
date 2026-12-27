@@ -5,6 +5,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache, Suspense } from "react";
 import { API } from "../../api";
+import BackButton from "../../back-button";
 import Banner from "../../banner";
 import MovieRow, { LoadingRow } from "../../row";
 import type { Movie } from "../../store";
@@ -45,9 +46,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default function MoviePage({ params }: Props) {
   return (
-    <Suspense fallback={<LoadingMovie />}>
-      <MovieView params={params} />
-    </Suspense>
+    <>
+      <BackButton />
+      <Suspense fallback={<LoadingMovie />}>
+        <MovieView params={params} />
+      </Suspense>
+    </>
   );
 }
 

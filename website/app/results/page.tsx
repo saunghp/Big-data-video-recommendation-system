@@ -2,6 +2,7 @@ import Box from "@mui/material/Box";
 import Link from "@mui/material/Link";
 import Typography from "@mui/material/Typography";
 import type { Metadata } from "next";
+import BackButton from "../back-button";
 import published from "./results.json"; // written by evaluate.py --publish
 import DatasetSwitch from "./switch";
 
@@ -118,7 +119,12 @@ export default function ResultsPage() {
     name: results.name,
     content: <DatasetResults results={results} />,
   }));
-  return options.length > 1 ? <DatasetSwitch options={options} /> : options[0].content;
+  return (
+    <>
+      <BackButton />
+      {options.length > 1 ? <DatasetSwitch options={options} /> : options[0].content}
+    </>
+  );
 }
 
 function DatasetResults({ results }: { results: Results }) {
