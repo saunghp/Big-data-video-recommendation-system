@@ -137,9 +137,6 @@ function Credit() {
         <Typography variant="body2" color="text.secondary">
           This product uses the TMDB API but is not endorsed or certified by TMDB.
         </Typography>
-        <Typography component={Link} href="/privacy" variant="body2" sx={{ ml: "auto", color: "text.secondary", "&:hover": { color: "text.primary" } }}>
-          Privacy
-        </Typography>
       </Stack>
     </Container>
   );
