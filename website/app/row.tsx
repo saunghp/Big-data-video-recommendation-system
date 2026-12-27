@@ -9,12 +9,14 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import MovieCard from "./card";
-import type { Movie } from "./store";
+import { useStore, type Movie } from "./store";
 
 const CARD_WIDTH = { xs: "72vw", sm: 280 };
 
 /** Movies that scroll sideways: swipe, use the arrows, or press Tab. */
 export default function MovieRow({ title, movies, action }: { title: string; movies: Movie[]; action?: ReactNode }) {
+  const dismissed = useStore((s) => s.dismissed);
+  const visible = movies.filter((movie) => !dismissed.includes(movie.movie_id));
   const list = useRef<HTMLUListElement>(null);
   const [canScroll, setCanScroll] = useState({ left: false, right: false });
   const headingId = useId();
@@ -33,7 +35,7 @@ export default function MovieRow({ title, movies, action }: { title: string; mov
     const observer = new ResizeObserver(measure);
     observer.observe(list.current);
     return () => observer.disconnect();
-  }, [movies]);
+  }, [movies, visible.length]);
 
   function scroll(direction: 1 | -1) {
     list.current?.scrollBy({ left: direction * list.current.clientWidth * 0.85 });
@@ -67,7 +69,7 @@ export default function MovieRow({ title, movies, action }: { title: string; mov
           "@media (prefers-reduced-motion: reduce)": { scrollBehavior: "auto" },
         }}
       >
-        {movies.map((movie) => (
+        {visible.map((movie) => (
           <Box component="li" key={movie.movie_id} sx={{ width: CARD_WIDTH, flexShrink: 0, scrollSnapAlign: "start" }}>
             <MovieCard movie={movie} sizes="(max-width: 600px) 72vw, 280px" />
           </Box>

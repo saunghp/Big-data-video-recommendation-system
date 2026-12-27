@@ -14,16 +14,18 @@ import re
 import time
 from collections import Counter
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 import redis
 from confluent_kafka import KafkaException, Producer
 from fastapi import FastAPI, HTTPException, Query
+from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from likes import create_likes_table
+from likes import create_dismissed_table, create_likes_table
 
 VISITORS_FROM = 900_000  # user ids from here up are website visitors, not MovieLens users
 ROW_SIZE = 12  # movies in a home page row
@@ -50,6 +52,7 @@ async def lifespan(app):
     pool.open()
     with pool.connection() as conn:
         create_likes_table(conn)
+        create_dismissed_table(conn)
     yield
     pool.close()
 
@@ -60,7 +63,7 @@ app = FastAPI(title="Video Recommendation API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -91,15 +94,13 @@ def get_popular(limit, hide=(), genre=None):
     return [tidy(r) for r in rows]
 
 
-def get_live(user_id, limit):
-    """Fresh recommendations from Redis, or None if there are none."""
+def get_live(user_id):
+    """Fresh recommendations from Redis. Empty if there are none."""
     try:
         saved = store.get(f"recs:user:{user_id}")
     except redis.RedisError:
-        return None  # Redis is down, so use PostgreSQL instead
-    if not saved:
-        return None
-    live = json.loads(saved)
+        return []  # Redis is down, so use PostgreSQL instead
+    live = json.loads(saved) if saved else []
     ids = [m["movie_id"] for m in live]
     reasons = [m["because"] for m in live if m["because"]]
     rows = query(
@@ -108,17 +109,29 @@ def get_live(user_id, limit):
     )
     details = {r["movie_id"]: tidy(r) for r in rows}
     movies = []
-    for m in live[:limit]:
+    for m in live:
         if m["movie_id"] in details:
             because = details.get(m["because"])
             movies.append(
-                {
-                    "rank": len(movies) + 1,
-                    **details[m["movie_id"]],
-                    "because": because["title"] if because else None,
-                }
+                {**details[m["movie_id"]], "because": because["title"] if because else None}
             )
     return movies
+
+
+def get_saved(user_id):
+    """The recommendations from the last training run."""
+    rows = query(
+        """SELECT m.movie_id, m.title, m.genres, m.tmdb_id
+           FROM recommendations r JOIN movies m USING (movie_id)
+           WHERE r.user_id = %s ORDER BY r.rank""",
+        (user_id,),
+    )
+    return [tidy(r) for r in rows]
+
+
+def movie_ids(table, user_id, order="movie_id"):
+    sql = f"SELECT movie_id FROM {table} WHERE user_id = %s ORDER BY {order}"
+    return [r["movie_id"] for r in query(sql, (user_id,))]
 
 
 class Like(BaseModel):
@@ -145,20 +158,53 @@ def like(body: Like):
         outcome = [e]
     if not outcome or outcome[0] is not None:
         raise HTTPException(503, "Kafka is not running")
+    with pool.connection() as conn:  # liking a movie cancels "Not interested"
+        conn.execute(
+            "DELETE FROM dismissed WHERE user_id = %s AND movie_id = %s",
+            (body.user_id, body.movie_id),
+        )
     return {"status": "sent"}
 
 
-@app.delete("/users/{user_id}/likes", status_code=204)
-def reset_likes(user_id: int):
-    """Forget a user's likes, so the demo can start again."""
+UserId = Annotated[int, PathParam(ge=1, le=2_000_000_000)]
+MovieId = Annotated[int, PathParam(ge=1, le=2_000_000_000)]
+
+
+@app.put("/users/{user_id}/dismissed/{movie_id}", status_code=204)
+def dismiss(user_id: UserId, movie_id: MovieId):
+    """Not interested. Only hides the movie, so it does not need Kafka or Spark."""
+    if not query("SELECT 1 FROM movies WHERE movie_id = %s", (movie_id,)):
+        raise HTTPException(404, "Movie not found")
+    if query("SELECT 1 FROM likes WHERE user_id = %s AND movie_id = %s", (user_id, movie_id)):
+        raise HTTPException(409, "The user likes this movie")
+    with pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO dismissed (user_id, movie_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (user_id, movie_id),
+        )
+
+
+@app.delete("/users/{user_id}/dismissed/{movie_id}", status_code=204)
+def undo_dismiss(user_id: UserId, movie_id: MovieId):
+    with pool.connection() as conn:
+        conn.execute(
+            "DELETE FROM dismissed WHERE user_id = %s AND movie_id = %s", (user_id, movie_id)
+        )
+
+
+@app.delete("/users/{user_id}/choices", status_code=204)
+def reset_choices(user_id: UserId):
+    """Forget what a user liked and dismissed, so the demo can start again."""
     try:
         store.delete(f"recs:user:{user_id}")
     except redis.RedisError:
         raise HTTPException(503, "Redis is not running")
     with pool.connection() as conn:
         conn.execute("DELETE FROM likes WHERE user_id = %s", (user_id,))
+        conn.execute("DELETE FROM dismissed WHERE user_id = %s", (user_id,))
         if user_id >= VISITORS_FROM:  # a visitor without likes is a new user again
             conn.execute("DELETE FROM recommendations WHERE user_id = %s", (user_id,))
+            conn.execute("DELETE FROM rated_movies WHERE user_id = %s", (user_id,))
 
 
 @app.get("/users")
@@ -172,33 +218,39 @@ def users(limit: int = Query(20, ge=1, le=100)):
 
 @app.get("/users/{user_id}/recommendations")
 def recommendations(user_id: int, limit: int = Query(10, ge=1, le=50)):
-    """Live results if the user liked something, else ALS, else popular movies."""
+    """Live results first, then the saved ones, then popular movies, until the list is full."""
     # Read the likes first. The stream saves a like only after its new list is in Redis.
-    liked = [
-        r["movie_id"]
-        for r in query(
-            "SELECT movie_id FROM likes WHERE user_id = %s ORDER BY liked_at DESC", (user_id,)
-        )
-    ]
-    if live := get_live(user_id, limit):
-        return {"user_id": user_id, "source": "live", "movies": live, "liked": liked}
-    rows = query(
-        """SELECT r.rank, m.movie_id, m.title, m.genres, m.tmdb_id
-           FROM recommendations r JOIN movies m USING (movie_id)
-           WHERE r.user_id = %s AND r.movie_id <> ALL(%s) ORDER BY r.rank LIMIT %s""",
-        (user_id, liked, limit),
-    )
-    if rows:
-        return {"user_id": user_id, "source": "als", "movies": [tidy(r) for r in rows], "liked": liked}
-    return {"user_id": user_id, "source": "popular", "movies": get_popular(limit, liked), "liked": liked}
+    liked = movie_ids("likes", user_id, "liked_at DESC")
+    dismissed = movie_ids("dismissed", user_id)
+    hide = {*liked, *dismissed, *movie_ids("rated_movies", user_id)}
+    movies, sources = [], []
+
+    def fill(source, candidates):
+        for movie in candidates:
+            if len(movies) < limit and movie["movie_id"] not in hide:
+                hide.add(movie["movie_id"])
+                movies.append({**movie, "rank": len(movies) + 1})
+                sources.append(source)
+
+    fill("live", get_live(user_id))
+    if len(movies) < limit:
+        fill("als", get_saved(user_id))
+    if len(movies) < limit:
+        fill("popular", get_popular(limit, hide))
+    return {
+        "user_id": user_id,
+        "source": sources[0] if sources else "popular",
+        "movies": movies,
+        "liked": liked,
+        "dismissed": dismissed,
+    }
 
 
 @app.get("/users/{user_id}/rows")
 def home_rows(user_id: int):
-    """The rows under the top picks. No movie is repeated, rated or already liked."""
+    """The rows under the top picks. No movie is repeated, rated, liked or dismissed."""
     picks = recommendations(user_id, limit=10)
-    rated = query("SELECT movie_id FROM rated_movies WHERE user_id = %s", (user_id,))
-    hide = {r["movie_id"] for r in rated} | set(picks["liked"])
+    hide = {*movie_ids("rated_movies", user_id), *picks["liked"], *picks["dismissed"]}
     hide |= {m["movie_id"] for m in picks["movies"]}
     rows = []
 

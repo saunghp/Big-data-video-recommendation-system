@@ -2,6 +2,8 @@
 
 import Favorite from "@mui/icons-material/Favorite";
 import FavoriteBorder from "@mui/icons-material/FavoriteBorder";
+import NotInterested from "@mui/icons-material/NotInterested";
+import Undo from "@mui/icons-material/Undo";
 import Box from "@mui/material/Box";
 import ButtonBase from "@mui/material/ButtonBase";
 import IconButton from "@mui/material/IconButton";
@@ -22,10 +24,24 @@ export function useLiked(movie: Movie) {
   );
 }
 
+export function useDismissed(movie: Movie) {
+  return useStore((s) => s.dismissed.includes(movie.movie_id));
+}
+
+/** A dismissed card leaves its row, so move the keyboard focus to the card next to it. */
+function focusNeighbour(button: HTMLElement) {
+  const item = button.closest("li");
+  const neighbour = item?.nextElementSibling ?? item?.previousElementSibling;
+  const target = neighbour?.querySelector<HTMLElement>("[data-dismiss]:enabled") ?? neighbour?.querySelector("a");
+  target?.focus({ preventScroll: true });
+}
+
 /** `sizes` is how wide the card is on screen. */
 export default function MovieCard({ movie, sizes }: { movie: Movie; sizes: string }) {
   const liked = useLiked(movie);
+  const dismissed = useDismissed(movie);
   const like = useStore((s) => s.like);
+  const setDismissed = useStore((s) => s.setDismissed);
 
   return (
     <Box component="article" sx={{ minWidth: 0 }}>
@@ -67,18 +83,37 @@ export default function MovieCard({ movie, sizes }: { movie: Movie; sizes: strin
             </Typography>
           )}
         </Box>
-        <Tooltip title={liked ? "Liked" : "Like"}>
-          <span>
-            <IconButton
-              onClick={() => like(movie)}
-              disabled={liked}
-              aria-label={liked ? `Liked ${movie.title}` : `Like ${movie.title}`}
-              sx={{ width: 44, height: 44, "&.Mui-disabled": { color: "primary.main" } }}
-            >
-              {liked ? <Favorite /> : <FavoriteBorder />}
-            </IconButton>
-          </span>
-        </Tooltip>
+        <Box sx={{ display: "flex", flexShrink: 0 }}>
+          <Tooltip title={dismissed ? "Undo not interested" : "Not interested"}>
+            <span>
+              <IconButton
+                data-dismiss
+                onClick={(e) => {
+                  if (e.detail > 1) return; // a double click would also dismiss the next card
+                  if (!dismissed) focusNeighbour(e.currentTarget);
+                  setDismissed(movie, !dismissed);
+                }}
+                disabled={liked}
+                aria-label={dismissed ? `Undo not interested in ${movie.title}` : `Not interested in ${movie.title}`}
+                sx={{ width: 44, height: 44 }}
+              >
+                {dismissed ? <Undo /> : <NotInterested />}
+              </IconButton>
+            </span>
+          </Tooltip>
+          <Tooltip title={liked ? "Liked" : "Like"}>
+            <span>
+              <IconButton
+                onClick={() => like(movie)}
+                disabled={liked}
+                aria-label={liked ? `Liked ${movie.title}` : `Like ${movie.title}`}
+                sx={{ width: 44, height: 44, "&.Mui-disabled": { color: "primary.main" } }}
+              >
+                {liked ? <Favorite /> : <FavoriteBorder />}
+              </IconButton>
+            </span>
+          </Tooltip>
+        </Box>
       </Stack>
     </Box>
   );

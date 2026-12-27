@@ -39,7 +39,8 @@ def parse_args():
     p.add_argument("--data", default="data/ml-latest-small", help="unzipped MovieLens folder")
     p.add_argument("--out", default="output", help="results folder")
     p.add_argument("--db", default="dbname=video_recommender", help="PostgreSQL connection")
-    p.add_argument("--k", type=int, default=10, help="recommendations per user")
+    p.add_argument("--k", type=int, default=50,
+                   help="recommendations per user. The website shows 10, the rest fill gaps")
     p.add_argument("--memory", default="2g", help="Spark driver memory")
     p.add_argument("--every-hours", type=float, help="keep running and retrain this often")
     return p.parse_args()

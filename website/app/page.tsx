@@ -86,7 +86,7 @@ function SearchResults() {
 }
 
 function HomeView() {
-  const { recs, recsStatus, rows, pending, resetLikes } = useStore();
+  const { recs, recsStatus, rows, pending, dismissed, resetChoices } = useStore();
   if (recsStatus === "failed") return <ApiDown />;
   if (!recs) {
     return (
@@ -97,17 +97,17 @@ function HomeView() {
     );
   }
 
-  const [top, ...rest] = recs.movies;
+  const [top, ...rest] = recs.movies.filter((movie) => !dismissed.includes(movie.movie_id));
   return (
     <>
-      {top && <Hero key={top.movie_id} movie={top} />}
+      {top && <Hero movie={top} />}
       <MovieRow
         title={recs.source === "popular" ? "Popular with everyone" : "Top picks"}
         movies={rest}
         action={
-          recs.liked.length > 0 && (
-            <Button color="inherit" onClick={resetLikes} disabled={pending.length > 0}>
-              Reset likes
+          (recs.liked.length > 0 || dismissed.length > 0) && (
+            <Button color="inherit" onClick={resetChoices} disabled={pending.length > 0}>
+              Reset choices
             </Button>
           )
         }

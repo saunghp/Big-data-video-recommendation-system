@@ -9,7 +9,8 @@ For every "like" that arrives from Kafka:
     1. Save it to PostgreSQL, so the daily retrain can learn from it
     2. Score movies similar to the user's recent likes, and add their ALS scores
     3. Remove movies the user has already rated or liked
-    4. Save the new top 10 to Redis, where the API reads it
+    4. Save the new list to Redis, where the API reads it. The website shows 10,
+       and the rest take the place of movies that the user dismisses
 """
 
 import argparse
@@ -34,6 +35,7 @@ EVENT_SCHEMA = "user_id INT, movie_id INT, type STRING, ts LONG"
 
 RECENT_LIKES = 20  # how many of the latest likes affect the result
 DECAY = 0.85  # each older like counts 15% less than the one after it
+ALS_MOVIES = 10  # how many of the saved ALS recommendations are scored
 KEEP_SECONDS = 7 * 24 * 3600
 
 
@@ -41,7 +43,7 @@ def parse_args():
     p = argparse.ArgumentParser(description="Real-time recommendations")
     p.add_argument("--out", default="output", help="folder that the batch steps saved to")
     p.add_argument("--db", default="dbname=video_recommender", help="PostgreSQL connection")
-    p.add_argument("--k", type=int, default=10, help="recommendations per user")
+    p.add_argument("--k", type=int, default=50, help="recommendations to save per user")
     p.add_argument("--memory", default="2g", help="Spark driver memory")
     return p.parse_args()
 
@@ -92,6 +94,7 @@ def load_tables(spark, folder, db):
     seen = spark.read.parquet(str(out / "train")).select("userId", "movieId").cache()
     base = (
         spark.read.parquet(str(out / "recommendations"))
+        .filter(F.col("rank") <= ALS_MOVIES)
         .select("userId", "movieId", "score").cache()
     )
     with psycopg.connect(db) as conn:

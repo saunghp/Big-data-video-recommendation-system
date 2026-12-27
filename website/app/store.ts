@@ -16,6 +16,7 @@ type Recommendations = {
   source: "live" | "als" | "popular";
   movies: Movie[];
   liked: number[];
+  dismissed: number[];
 };
 export type Row = { id: string; title: string; movies: Movie[] };
 type Status = "loading" | "ready" | "failed";
@@ -27,6 +28,8 @@ type State = {
   recsStatus: Status;
   rows: Row[] | null; // null while loading
   pending: number[]; // liked, but not in the recommendations yet
+  dismissed: number[]; // "Not interested", including what is still being saved
+  undo: Movie | null; // just dismissed, so Undo is offered
   message: string;
 
   query: string;
@@ -37,7 +40,9 @@ type State = {
   setUser: (userId: number) => void;
   search: (query: string) => Promise<void>;
   like: (movie: Movie) => Promise<void>;
-  resetLikes: () => Promise<void>;
+  setDismissed: (movie: Movie, dismissed: boolean) => Promise<void>;
+  clearUndo: () => void;
+  resetChoices: () => Promise<void>;
   clearMessage: () => void;
 };
 
@@ -49,6 +54,11 @@ async function call<T>(path: string, options?: RequestInit): Promise<T> {
 
 let polling = false;
 let rowsRequest = 0;
+let recsRequest = 0;
+let saving: Promise<unknown> = Promise.resolve(); // dismissals are saved one at a time, in order
+const changing = new Map<number, { dismissed: boolean }>(); // dismissals that are not saved yet
+
+const without = (ids: number[], id: number) => ids.filter((other) => other !== id);
 
 export const useStore = create<State>((set, get) => {
   // Keeps the old rows if this fails. The top picks work without them.
@@ -59,20 +69,24 @@ export const useStore = create<State>((set, get) => {
   }
 
   async function loadRecs() {
-    const { userId } = get();
+    const request = ++recsRequest;
     try {
-      const recs = await call<Recommendations>(`/users/${userId}/recommendations`);
-      if (get().userId !== userId) return; // the user was switched meanwhile
-      const ids = (r: Recommendations | null) => r && `${r.movies.map((m) => m.movie_id)}|${r.liked}`;
+      const recs = await call<Recommendations>(`/users/${get().userId}/recommendations`);
+      if (request !== recsRequest) return; // a newer request or another user has taken over
+      const ids = (r: Recommendations | null) => r && `${r.movies.map((m) => m.movie_id)}|${r.liked}|${r.dismissed}`;
       const changed = ids(recs) !== ids(get().recs);
       set((s) => ({
         recs,
         recsStatus: "ready",
         pending: s.pending.filter((id) => !recs.liked.includes(id)),
+        dismissed: [
+          ...recs.dismissed.filter((id) => !changing.has(id)),
+          ...[...changing].filter(([, change]) => change.dismissed).map(([id]) => id),
+        ],
       }));
       if (changed) loadRows();
     } catch {
-      if (get().userId === userId) set({ recsStatus: "failed" });
+      if (request === recsRequest) set({ recsStatus: "failed" });
     }
   }
 
@@ -100,6 +114,8 @@ export const useStore = create<State>((set, get) => {
     recsStatus: "loading",
     rows: null,
     pending: [],
+    dismissed: [],
+    undo: null,
     message: "",
     query: "",
     list: [],
@@ -118,7 +134,10 @@ export const useStore = create<State>((set, get) => {
     setUser: (userId) => {
       localStorage.setItem(SAVED_USER, String(userId));
       rowsRequest++; // drop rows that are still loading for the previous user
-      set({ userId, recs: null, recsStatus: "loading", rows: null, pending: [], query: "", message: "" });
+      changing.clear();
+      set({
+        userId, recs: null, recsStatus: "loading", rows: null, pending: [], dismissed: [], undo: null, query: "", message: "",
+      });
       loadRecs();
     },
 
@@ -137,28 +156,64 @@ export const useStore = create<State>((set, get) => {
 
     like: async (movie) => {
       const { userId } = get();
-      set((s) => ({ pending: [...s.pending, movie.movie_id], message: "" }));
+      const id = movie.movie_id;
+      const wasDismissed = get().dismissed.includes(id);
+      const change = { dismissed: false }; // the API cancels "Not interested" when it gets a like
+      if (wasDismissed) changing.set(id, change);
+      set((s) => ({ pending: [...s.pending, id], dismissed: without(s.dismissed, id), undo: null, message: "" }));
       try {
         await call("/likes", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ user_id: userId, movie_id: movie.movie_id }),
+          body: JSON.stringify({ user_id: userId, movie_id: id }),
         });
+        if (changing.get(id) === change) changing.delete(id);
         if (get().userId === userId) waitForUpdate();
       } catch {
+        if (get().userId !== userId) return;
+        if (changing.get(id) === change) changing.delete(id);
         set((s) => ({
-          pending: s.pending.filter((id) => id !== movie.movie_id),
+          pending: without(s.pending, id),
+          dismissed: wasDismissed ? [...s.dismissed, id] : s.dismissed,
           message: "The like wasn't sent. Check that the API and Kafka are running.",
         }));
       }
     },
 
-    resetLikes: async () => {
+    // The change shows at once, and is taken back if it can't be saved
+    setDismissed: async (movie, dismissed) => {
+      const { userId } = get();
+      const id = movie.movie_id;
+      const change = { dismissed };
+      const show = (value: boolean) =>
+        set((s) => ({ dismissed: value ? [...without(s.dismissed, id), id] : without(s.dismissed, id) }));
+
+      changing.set(id, change);
+      show(dismissed);
+      set({ undo: dismissed ? movie : null, message: "" });
+      const save = saving.then(() =>
+        call(`/users/${userId}/dismissed/${id}`, { method: dismissed ? "PUT" : "DELETE" }),
+      );
+      saving = save.catch(() => {});
+      const saved = await save.then(() => true, () => false);
+
+      if (changing.get(id) !== change) return; // changed again, or the user was switched
+      changing.delete(id);
+      if (saved) return loadRecs();
+      show(!dismissed);
+      set({ undo: null, message: "Your choice wasn't saved. Check that the API is running." });
+    },
+
+    clearUndo: () => set({ undo: null }),
+
+    resetChoices: async () => {
       try {
-        await call(`/users/${get().userId}/likes`, { method: "DELETE" });
+        await saving;
+        await call(`/users/${get().userId}/choices`, { method: "DELETE" });
+        set({ undo: null });
         await loadRecs();
       } catch {
-        set({ message: "The likes weren't reset. Check that the API and Redis are running." });
+        set({ message: "Your choices weren't reset. Check that the API and Redis are running." });
       }
     },
 

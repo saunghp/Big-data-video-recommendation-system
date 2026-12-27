@@ -70,7 +70,7 @@ Logs are in `logs/`. Press Ctrl+C to stop.
 | `step4_api.py` | FastAPI service |
 | `step5_stream.py` | Real-time updates |
 | `retrain.py` | Daily offline retraining |
-| `likes.py` | The table that keeps likes |
+| `likes.py` | The tables that keep likes and dismissed movies |
 | `website/` | Next.js, TypeScript, MUI and Zustand |
 
 ## Data

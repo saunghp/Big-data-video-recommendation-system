@@ -4,6 +4,7 @@ import Search from "@mui/icons-material/Search";
 import Alert from "@mui/material/Alert";
 import AppBar from "@mui/material/AppBar";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Container from "@mui/material/Container";
 import InputAdornment from "@mui/material/InputAdornment";
 import LinearProgress from "@mui/material/LinearProgress";
@@ -148,6 +149,9 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const updating = useStore((s) => s.pending.length > 0);
   const message = useStore((s) => s.message);
   const clearMessage = useStore((s) => s.clearMessage);
+  const undo = useStore((s) => s.undo);
+  const clearUndo = useStore((s) => s.clearUndo);
+  const setDismissed = useStore((s) => s.setDismissed);
 
   useEffect(() => {
     start();
@@ -163,7 +167,21 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         {children}
       </Container>
       <Credit />
-      <Snackbar open={updating} message="Updating your recommendations…" />
+      <Snackbar open={updating && !undo && !message} message="Updating your recommendations…" />
+      {undo && (
+        <Snackbar
+          key={undo.movie_id}
+          open
+          autoHideDuration={8000}
+          onClose={(_, why) => why !== "clickaway" && clearUndo()}
+          message={`${undo.title} is hidden`}
+          action={
+            <Button size="small" color="inherit" onClick={() => setDismissed(undo, false)}>
+              Undo
+            </Button>
+          }
+        />
+      )}
       <Snackbar open={!!message} autoHideDuration={8000} onClose={(_, why) => why !== "clickaway" && clearMessage()}>
         <Alert severity="error" variant="filled" onClose={clearMessage}>
           {message}

@@ -5,6 +5,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import type { ReactNode } from "react";
 import { SHADE, TEXT_SHADOW } from "./card";
+import DismissButton from "./dismiss-button";
 import LikeButton from "./like-button";
 import Poster from "./poster";
 import type { Movie } from "./store";
@@ -28,7 +29,7 @@ export default function Banner({ movie, reason, extra, children }: Props) {
         minHeight: { xs: 380, md: 440 },
       }}
     >
-      <Poster movie={movie} sizes="(max-width: 1200px) 100vw, 1152px" eager />
+      <Poster key={movie.movie_id} movie={movie} sizes="(max-width: 1200px) 100vw, 1152px" eager />
       <Box sx={{ position: "absolute", inset: 0, background: BANNER_SHADE }} />
       <Box sx={{ position: "relative", p: { xs: 3, md: 5 }, width: "100%", textShadow: TEXT_SHADOW }}>
         {reason && <Typography sx={{ mb: 1.5, fontWeight: 500 }}>{reason}</Typography>}
@@ -41,6 +42,7 @@ export default function Banner({ movie, reason, extra, children }: Props) {
         </Typography>
         <Stack direction="row" sx={{ mt: 3, gap: 1.5, flexWrap: "wrap" }}>
           <LikeButton movie={movie} />
+          <DismissButton movie={movie} />
           {children}
         </Stack>
       </Box>

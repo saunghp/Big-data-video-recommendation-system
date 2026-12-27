@@ -32,7 +32,7 @@ sequenceDiagram
   K->>S: micro-batch
   S->>P: save the like (not committed yet)
   S->>S: re-rank this user
-  S->>R: new top 10
+  S->>R: new list (up to 50)
   S->>P: commit
   loop every second until the like shows up
     W->>A: GET recommendations
@@ -62,6 +62,16 @@ If any step before the link moves fails, the live lists stay as they were. The l
 | 2 | PostgreSQL (`als`) | The user was in the last training run |
 | 3 | PostgreSQL (`popular`) | New user, no history |
 
+The website shows 10 movies. Redis and PostgreSQL keep up to 50 per user, so there is something to show when movies are hidden. If one source runs out, the next one fills the gap. Movies that the user has liked, rated or dismissed are skipped, and none is repeated.
+
+### Not interested
+
+Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie out of every list. It does not go through Kafka, because hiding a movie needs no model. The replacement appears at once instead of after a few seconds, and Undo only deletes the row.
+
+- Search still finds dismissed movies, and their pages offer Undo.
+- Liking a dismissed movie cancels the dismissal. A liked movie can't be dismissed.
+- Dismissals survive the retrain, but are not used for training.
+
 ### Home page rows
 
 `GET /users/{id}/rows` returns the rows under the top picks, in this order:
@@ -72,7 +82,7 @@ If any step before the link moves fails, the live lists stay as they were. The l
 | Popular with everyone | The most rated movies. Left out for new users, whose top picks are already these |
 | Popular in a genre | The most rated movies in the two genres that appear most in the top picks |
 
-- No movie appears twice, and movies that the user has rated or liked are hidden.
+- No movie appears twice, and movies that the user has rated, liked or dismissed are hidden.
 - Rows hold up to 12 movies. Rows with fewer than 5 are left out.
 - The rows are a separate request, because the website checks the recommendations every second after a like. It loads the rows again only when the recommendations or likes change.
 
@@ -113,8 +123,8 @@ score(m) = ALS score(m) + sum over recent likes i of 0.85^i x similarity(like_i,
 ```
 
 - `i = 0` is the newest like, so older likes count less. The latest 20 are used.
-- The ALS score counts only for movies in the user's saved top 10.
-- Rated and liked movies are removed, and the best 10 are kept.
+- The ALS score counts only for the first 10 of the user's saved movies.
+- Rated and liked movies are removed, and the best 50 are kept.
 - The like that adds most to a score is shown as "Because you liked ...".
 
 ### Evaluation
@@ -146,6 +156,7 @@ erDiagram
   movies ||--o| popular_movies : "may be"
   movies ||--o{ rated_movies : "is rated in"
   movies ||..o{ likes : "receives"
+  movies ||..o{ dismissed : "is hidden in"
   movies {
     int movie_id PK
     text title
@@ -179,15 +190,21 @@ erDiagram
     int movie_id PK
     timestamptz liked_at
   }
+  dismissed {
+    int user_id PK
+    int movie_id PK
+    timestamptz dismissed_at
+  }
 ```
 
-The first five tables are rebuilt by every retrain. `likes` is permanent, so it has no foreign key to `movies`, which would block the rebuild.
+The first five tables are rebuilt by every retrain. `likes` and `dismissed` are permanent, so they have no foreign key to `movies`, which would block the rebuild.
 
-Redis has one key per user, `recs:user:<id>`, with the live top 10 as JSON. It expires after 7 days.
+Redis has one key per user, `recs:user:<id>`, with up to 50 live recommendations as JSON. It expires after 7 days.
 
 ## Limitations
 
 - **Popularity bias:** well-known movies tend to appear similar to each other.
 - **Ratings, not views:** MovieLens has star ratings, while a real video service would mostly have watch history.
+- **Dismissals only hide:** they do not push similar movies down. That would need its own evaluation.
 - **Single machine:** Spark and Kafka each run on one node here. Both are designed to run on clusters.
 - **No sign-in:** the website lets anyone pick a user, which suits a demo only.
