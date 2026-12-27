@@ -52,7 +52,12 @@ function Header() {
     >
       <Container maxWidth="lg">
         <Stack direction="row" sx={{ py: 1.5, gap: 1.5, alignItems: "center", flexWrap: "wrap" }}>
-          <Box sx={{ flexGrow: 1, width: { xs: "100%", sm: "auto" } }}>
+          <Box
+            sx={{
+              display: "flex", flexGrow: 1, gap: 3, width: { xs: "100%", sm: "auto" }, alignItems: "baseline",
+              justifyContent: { xs: "space-between", sm: "flex-start" },
+            }}
+          >
             <Typography
               component={Link}
               href="/"
@@ -63,6 +68,9 @@ function Header() {
               sx={{ fontSize: 20, fontWeight: 700, color: "inherit", textDecoration: "none" }}
             >
               Video recommender
+            </Typography>
+            <Typography component={Link} href="/results" sx={{ color: "text.secondary", "&:hover": { color: "text.primary" } }}>
+              Model results
             </Typography>
           </Box>
           <TextField

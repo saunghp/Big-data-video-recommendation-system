@@ -130,6 +130,11 @@ score(m) = ALS score(m) + sum over recent likes i of 0.85^i x similarity(like_i,
 | Precision@10 | 0.0581 | 0.0735 |
 | NDCG@10 | 0.0756 | 0.0917 |
 
+`evaluate.py` compares the two lists for each of the 592 scored users, using the files saved by steps 1 and 2. It stops if its scores differ from theirs. The totals go to `output/evaluation.json`, and `--publish` also adds them to the website's `/results` page, which can hold several datasets. For ml-latest-small:
+
+- ALS has the better NDCG@10 for 165 users, the baseline for 116, and 311 see no difference.
+- The average gain is 0.0161, with a 95% bootstrap confidence interval of 0.0045 to 0.0272.
+
 These scores are for the offline model. The real-time re-ranking has not been evaluated separately.
 
 ## Database

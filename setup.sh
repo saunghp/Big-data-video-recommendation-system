@@ -23,6 +23,7 @@ psql -d video_recommender -c "" 2>/dev/null || createdb video_recommender
 
 python step1_baseline.py
 python step2_als.py
+python evaluate.py
 docker compose up -d
 python retrain.py
 echo "Setup finished. Start everything with: bash start.sh"

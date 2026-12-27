@@ -11,6 +11,10 @@ Measured on MovieLens (ml-latest-small: 610 users, 9,742 movies). Each user's ne
 | RMSE (lower is better) | 1.0049 | 0.9461 | 6% lower |
 | Precision@10 | 0.0581 | 0.0735 | 27% higher |
 | NDCG@10 | 0.0756 | 0.0917 | 21% higher |
+| Users with a hit in their top 10 | 32% | 41% | 28% higher |
+| Different movies recommended | 98 | 564 | 5.8 times as many |
+
+A hit is a recommended movie that the user later rated 4 stars or higher. The website shows these results, and their limits, at `/results`.
 
 ## How it works
 
@@ -61,6 +65,7 @@ Logs are in `logs/`. Press Ctrl+C to stop.
 |---|---|
 | `step1_baseline.py` | Explore the data, split it by time, score the baseline |
 | `step2_als.py` | Tune, train and evaluate ALS |
+| `evaluate.py` | Compare ALS with the baseline for the results page |
 | `step3_save_to_db.py` | Save results to PostgreSQL |
 | `step4_api.py` | FastAPI service |
 | `step5_stream.py` | Real-time updates |
