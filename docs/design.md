@@ -62,6 +62,20 @@ If any step before the link moves fails, the live lists stay as they were. The l
 | 2 | PostgreSQL (`als`) | The user was in the last training run |
 | 3 | PostgreSQL (`popular`) | New user, no history |
 
+### Home page rows
+
+`GET /users/{id}/rows` returns the rows under the top picks, in this order:
+
+| Row | Movies |
+|---|---|
+| Because you liked ... | Similar movies, one row for each of the two newest likes |
+| Popular with everyone | The most rated movies. Left out for new users, whose top picks are already these |
+| Popular in a genre | The most rated movies in the two genres that appear most in the top picks |
+
+- No movie appears twice, and movies that the user has rated or liked are hidden.
+- Rows hold up to 12 movies. Rows with fewer than 5 are left out.
+- The rows are a separate request, because the website checks the recommendations every second after a like. It loads the rows again only when the recommendations or likes change.
+
 ## Recommendation algorithm
 
 ### Offline: ALS matrix factorisation
@@ -112,6 +126,7 @@ erDiagram
   movies ||--o{ recommendations : "is recommended in"
   movies ||--o{ similar_movies : "has"
   movies ||--o| popular_movies : "may be"
+  movies ||--o{ rated_movies : "is rated in"
   movies ||..o{ likes : "receives"
   movies {
     int movie_id PK
@@ -137,6 +152,10 @@ erDiagram
     int num_ratings
     real avg_rating
   }
+  rated_movies {
+    int user_id PK
+    int movie_id PK, FK
+  }
   likes {
     int user_id PK
     int movie_id PK
@@ -144,7 +163,7 @@ erDiagram
   }
 ```
 
-The first four tables are rebuilt by every retrain. `likes` is permanent, so it has no foreign key to `movies`, which would block the rebuild.
+The first five tables are rebuilt by every retrain. `likes` is permanent, so it has no foreign key to `movies`, which would block the rebuild.
 
 Redis has one key per user, `recs:user:<id>`, with the live top 10 as JSON. It expires after 7 days.
 

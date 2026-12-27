@@ -16,6 +16,7 @@ type Recommendations = {
   movies: Movie[];
   liked: number[];
 };
+export type Row = { id: string; title: string; movies: Movie[] };
 type Status = "loading" | "ready" | "failed";
 
 type State = {
@@ -23,6 +24,7 @@ type State = {
   userId: number;
   recs: Recommendations | null;
   recsStatus: Status;
+  rows: Row[] | null; // null while loading
   pending: number[]; // liked, but not in the recommendations yet
   message: string;
 
@@ -48,18 +50,29 @@ async function call<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 let polling = false;
+let rowsRequest = 0;
 
 export const useStore = create<State>((set, get) => {
+  // Keeps the old rows if this fails. The top picks work without them.
+  async function loadRows() {
+    const request = ++rowsRequest;
+    const rows = await call<Row[]>(`/users/${get().userId}/rows`).catch(() => get().rows ?? []);
+    if (request === rowsRequest) set({ rows }); // ignore answers that arrive too late
+  }
+
   async function loadRecs() {
     const { userId } = get();
     try {
       const recs = await call<Recommendations>(`/users/${userId}/recommendations`);
       if (get().userId !== userId) return; // the user was switched meanwhile
+      const ids = (r: Recommendations | null) => r && `${r.movies.map((m) => m.movie_id)}|${r.liked}`;
+      const changed = ids(recs) !== ids(get().recs);
       set((s) => ({
         recs,
         recsStatus: "ready",
         pending: s.pending.filter((id) => !recs.liked.includes(id)),
       }));
+      if (changed) loadRows();
     } catch {
       if (get().userId === userId) set({ recsStatus: "failed" });
     }
@@ -98,6 +111,7 @@ export const useStore = create<State>((set, get) => {
     userId: 1,
     recs: null,
     recsStatus: "loading",
+    rows: null,
     pending: [],
     message: "",
     picked: null,
@@ -113,7 +127,8 @@ export const useStore = create<State>((set, get) => {
     },
 
     setUser: (userId) => {
-      set({ userId, recs: null, recsStatus: "loading", pending: [], picked: null, query: "", message: "" });
+      rowsRequest++; // drop rows that are still loading for the previous user
+      set({ userId, recs: null, recsStatus: "loading", rows: null, pending: [], picked: null, query: "", message: "" });
       loadRecs();
     },
 

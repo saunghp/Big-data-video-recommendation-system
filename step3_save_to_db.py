@@ -10,6 +10,7 @@ Tables it fills:
     recommendations  each user's top movies from ALS
     similar_movies   closest movies to each movie, used by the real-time step
     popular_movies   most rated movies, shown to new users with no history
+    rated_movies     what each user has rated, so the website can hide it
 
 It is safe to run again after retraining. Everything is replaced in one
 transaction, so the website never sees half-updated results.
@@ -55,7 +56,14 @@ CREATE TABLE IF NOT EXISTS popular_movies (
     num_ratings INTEGER NOT NULL,
     avg_rating  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rated_movies (
+    user_id  INTEGER NOT NULL,
+    movie_id INTEGER NOT NULL REFERENCES movies,
+    PRIMARY KEY (user_id, movie_id)
+);
 """
+
+POPULAR_MIN_RATINGS = 20  # enough movies for a row in most genres
 
 
 def parse_args():
@@ -168,20 +176,27 @@ def main():
     recs = spark.read.parquet(str(out / "recommendations")).select(
         "userId", "rank", "movieId", "score"
     )
-    stats, _ = movie_stats(spark.read.parquet(str(out / "train")))
+    train = spark.read.parquet(str(out / "train"))
+    stats, _ = movie_stats(train)
     stats.cache()
-    popular = stats.orderBy(F.desc("num_ratings"), "movieId").limit(100).collect()
+    popular = (
+        stats.filter(F.col("num_ratings") >= POPULAR_MIN_RATINGS)
+        .orderBy(F.desc("num_ratings"), "movieId").collect()
+    )
     model = ALSModel.load(str(out / "als_implicit"))
 
     # Prepare everything first, so the tables are only locked for a moment
     movie_rows = [tuple(r) for r in movies.collect()]
     rec_rows = [tuple(r) for r in recs.collect()]
+    rated_rows = [tuple(r) for r in train.select("userId", "movieId").distinct().collect()]
     similar_rows = list(similar_movies(model, stats, args.similar, args.min_ratings))
 
     print("\n=== Saving to PostgreSQL ===")
     with conn, conn.cursor() as cur:
         cur.execute(TABLES)
-        cur.execute("TRUNCATE movies, recommendations, similar_movies, popular_movies")
+        cur.execute(
+            "TRUNCATE movies, recommendations, similar_movies, popular_movies, rated_movies"
+        )
         copy_rows(cur, "movies", "movie_id, title, genres, tmdb_id", movie_rows)
         copy_rows(cur, "recommendations", "user_id, rank, movie_id, score", rec_rows)
         copy_rows(cur, "similar_movies", "movie_id, rank, similar_movie_id, similarity",
@@ -189,6 +204,7 @@ def main():
         copy_rows(cur, "popular_movies", "rank, movie_id, num_ratings, avg_rating",
                   ((i, r["movieId"], r["num_ratings"], r["score"])
                    for i, r in enumerate(popular, start=1)))
+        copy_rows(cur, "rated_movies", "user_id, movie_id", rated_rows)
         show_example(cur)
     print("\nDone. Everything is saved in the video_recommender database.")
     spark.stop()

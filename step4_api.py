@@ -12,6 +12,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
 
 import redis
@@ -25,6 +26,8 @@ from pydantic import BaseModel, Field
 from likes import create_likes_table
 
 VISITORS_FROM = 900_000  # user ids from here up are website visitors, not MovieLens users
+ROW_SIZE = 12  # movies in a home page row
+MIN_ROW = 5  # shorter rows are left out
 DB = os.environ.get("DATABASE_URL", "dbname=video_recommender")
 pool = ConnectionPool(DB, min_size=1, max_size=10, open=False, kwargs={"row_factory": dict_row})
 store = redis.from_url(
@@ -77,12 +80,13 @@ def tidy(row):
     return {**row, "title": title, "year": year}
 
 
-def get_popular(limit, hide=()):
+def get_popular(limit, hide=(), genre=None):
     rows = query(
         """SELECT p.rank, m.movie_id, m.title, m.genres, m.tmdb_id
            FROM popular_movies p JOIN movies m USING (movie_id)
-           WHERE p.movie_id <> ALL(%s) ORDER BY p.rank LIMIT %s""",
-        (list(hide), limit),
+           WHERE p.movie_id <> ALL(%s) AND (%s::text IS NULL OR %s = ANY(m.genres))
+           ORDER BY p.rank LIMIT %s""",
+        (list(hide), genre, genre, limit),
     )
     return [tidy(r) for r in rows]
 
@@ -187,6 +191,38 @@ def recommendations(user_id: int, limit: int = Query(10, ge=1, le=50)):
     if rows:
         return {"user_id": user_id, "source": "als", "movies": [tidy(r) for r in rows], "liked": liked}
     return {"user_id": user_id, "source": "popular", "movies": get_popular(limit, liked), "liked": liked}
+
+
+@app.get("/users/{user_id}/rows")
+def home_rows(user_id: int):
+    """The rows under the top picks. No movie is repeated, rated or already liked."""
+    picks = recommendations(user_id, limit=10)
+    rated = query("SELECT movie_id FROM rated_movies WHERE user_id = %s", (user_id,))
+    hide = {r["movie_id"] for r in rated} | set(picks["liked"])
+    hide |= {m["movie_id"] for m in picks["movies"]}
+    rows = []
+
+    def add(row_id, title, movies):
+        movies = [m for m in movies if m["movie_id"] not in hide][:ROW_SIZE]
+        if len(movies) >= MIN_ROW:
+            rows.append({"id": row_id, "title": title, "movies": movies})
+            hide.update(m["movie_id"] for m in movies)
+
+    for movie_id in picks["liked"][:2]:  # the newest likes come first
+        try:
+            found = similar(movie_id, limit=20)
+        except HTTPException:
+            continue  # the movie is no longer in the data
+        add(f"liked-{movie_id}", f"Because you liked {found['movie']['title']}", found["similar"])
+
+    if picks["source"] != "popular":  # otherwise the top picks are already the popular movies
+        add("popular", "Popular with everyone", get_popular(ROW_SIZE, hide))
+
+    # IMAX is a screen format, not a genre
+    genres = Counter(g for m in picks["movies"] for g in m["genres"] if g != "IMAX")
+    for genre, _ in genres.most_common(2):
+        add(f"genre-{genre}", f"Popular in {genre}", get_popular(ROW_SIZE, hide, genre))
+    return rows
 
 
 @app.get("/popular")
