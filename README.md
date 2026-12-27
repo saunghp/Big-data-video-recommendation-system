@@ -4,7 +4,7 @@ Movie recommendations that update within seconds of a like. Spark trains a colla
 
 ## Results
 
-Measured on MovieLens (ml-latest-small: 610 users, 9,742 movies). Each user's newest 20% of ratings were held back for testing, and settings were tuned on training data only.
+Measured on MovieLens (ml-latest-small: 100,836 ratings from 610 users). It lists 9,742 movies, and 9,724 of them have at least one rating. Each user's newest 20% of ratings were held back for testing, and settings were tuned on training data only.
 
 | Metric | Popularity baseline | ALS | Change |
 |---|---|---|---|

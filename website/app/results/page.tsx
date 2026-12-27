@@ -11,10 +11,11 @@ export const metadata: Metadata = {
   description: "How the recommendations compare with simply showing popular movies",
 };
 
-// Checked for colour blindness and for contrast with the page background
+// One meaning each on the whole page. Every pair was checked for colour blindness, and each
+// colour for contrast with the page background.
 const ALS = "#e07a55";
-const NEUTRAL = "#8b767c";
-const WORSE = "#4f8fc9";
+const BASELINE = "#5a9bd6";
+const SAME = "#6f6166";
 
 type Pair = { baseline: number; als: number };
 type Results = (typeof published.datasets)[number];
@@ -33,7 +34,7 @@ function Bars({ pair, format }: { pair: Pair; format: (n: number) => string }) {
   const max = Math.max(pair.baseline, pair.als);
   const rows = [
     { name: "ALS", value: pair.als, colour: ALS },
-    { name: "Baseline", value: pair.baseline, colour: NEUTRAL },
+    { name: "Baseline", value: pair.baseline, colour: BASELINE },
   ];
   return (
     <Box component="dl" sx={{ m: 0, display: "grid", gridTemplateColumns: "auto minmax(0, 1fr) auto", columnGap: 1.5, rowGap: 1, alignItems: "center" }}>
@@ -52,25 +53,29 @@ function Bars({ pair, format }: { pair: Pair; format: (n: number) => string }) {
 
 const measures = (results: Results) => [
   {
-    name: `NDCG@${results.k}`,
+    name: "Good picks near the top",
+    term: `NDCG@${results.k}`,
     text: "Rewards hits near the top of the list. Higher is better.",
     pair: results.ndcg,
     format: score,
   },
   {
-    name: `Precision@${results.k}`,
+    name: "Share of picks that were hits",
+    term: `Precision@${results.k}`,
     text: `The share of the ${results.k} recommended movies that were hits. Higher is better.`,
     pair: results.precision,
     format: score,
   },
   {
-    name: "Movies recommended",
+    name: "Variety of movies",
+    term: "Aggregate diversity",
     text: "Different movies across all lists. Higher means more variety, so not everyone sees the same few movies.",
     pair: results.movies_recommended,
     format: count,
   },
   {
-    name: "RMSE",
+    name: "Error in predicted ratings",
+    term: "RMSE",
     text: "The typical error when predicting a star rating. Lower is better.",
     pair: results.rmse,
     format: score,
@@ -79,8 +84,8 @@ const measures = (results: Results) => [
 
 const groupsOf = (split: Results["users_by_ndcg"]) => [
   { name: "ALS was better", value: split.better, colour: ALS },
-  { name: "No difference", value: split.same, colour: NEUTRAL },
-  { name: "Baseline was better", value: split.worse, colour: WORSE },
+  { name: "No difference", value: split.same, colour: SAME },
+  { name: "Baseline was better", value: split.worse, colour: BASELINE },
 ];
 
 const tested = (results: Results) => [
@@ -99,6 +104,18 @@ const limits = (results: Results) => [
   "The live updates after a like have not been evaluated.",
   "The split follows each user's own timeline, so both methods can learn from other people's later ratings.",
 ];
+
+/** A plain name, with the technical one beside it in smaller text. */
+function ChartTitle({ name, term }: { name: string; term: string }) {
+  return (
+    <>
+      {name}{" "}
+      <Box component="span" sx={{ ml: 0.5, fontSize: 14, fontWeight: 400, color: "text.secondary", whiteSpace: "nowrap" }}>
+        {term}
+      </Box>
+    </>
+  );
+}
 
 function Heading({ children }: { children: React.ReactNode }) {
   return <Typography variant="h2" sx={{ mt: 8, mb: 1 }}>{children}</Typography>;
@@ -130,6 +147,8 @@ export default function ResultsPage() {
 function DatasetResults({ results }: { results: Results }) {
   const { k, size, users_scored: users, users_with_hit: hits, ndcg_gain: gain } = results;
   const groups = groupsOf(results.users_by_ndcg);
+  const same = results.users_by_ndcg.same;
+  const noHit = results.users_without_hit;
   const percent = (n: number) => `${Math.round((n / users) * 100)}%`;
   const certain = gain.low > 0;
   return (
@@ -145,7 +164,9 @@ function DatasetResults({ results }: { results: Results }) {
           </Typography>
         </Box>
         <Box>
-          <Typography component="h2" sx={{ mb: 1.5, fontWeight: 600 }}>Users with at least one hit</Typography>
+          <Typography component="h2" sx={{ mb: 1.5, fontWeight: 600 }}>
+            <ChartTitle name="Users with at least one hit" term={`Hit rate@${k}`} />
+          </Typography>
           <Bars pair={hits} format={percent} />
         </Box>
       </Box>
@@ -155,10 +176,10 @@ function DatasetResults({ results }: { results: Results }) {
         Each chart has its own scale and starts at zero.
       </Typography>
       <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "repeat(2, minmax(0, 1fr))" }, columnGap: 8, rowGap: 5 }}>
-        {measures(results).map(({ name, text, pair, format }) => (
+        {measures(results).map(({ name, term, text, pair, format }) => (
           <Box component="section" key={name} sx={{ display: "flex", flexDirection: "column" }}>
             <Box sx={{ display: "flex", gap: 2, justifyContent: "space-between", alignItems: "baseline" }}>
-              <Typography variant="h3" sx={{ fontSize: 20, fontWeight: 650 }}>{name}</Typography>
+              <Typography variant="h3" sx={{ fontSize: 20, fontWeight: 650 }}><ChartTitle name={name} term={term} /></Typography>
               <Typography variant="body2" sx={{ fontWeight: 600, whiteSpace: "nowrap" }}>{change(pair)}</Typography>
             </Box>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2, flexGrow: 1 }}>{text}</Typography>
@@ -169,8 +190,9 @@ function DatasetResults({ results }: { results: Results }) {
 
       <Heading>It is not better for everyone</Heading>
       <Typography sx={{ mb: 3, maxWidth: "70ch" }}>
-        This compares the NDCG@{k} of both lists for each of the {count(users)} users. Many see no difference, often
-        because neither list had a hit.
+        This compares how good both lists are (NDCG@{k}) for each of the {count(users)} users. For {count(same)} of
+        them there is no difference: {count(noHit)} had no hit in either list, and {count(same - noHit)} had hits in both
+        lists and the same score.
       </Typography>
       <Box aria-hidden sx={{ display: "flex", gap: "2px", height: 28 }}>
         {groups.map(({ name, value, colour }) => (
@@ -201,7 +223,8 @@ function DatasetResults({ results }: { results: Results }) {
       <Heading>How it was tested</Heading>
       <Typography sx={{ mb: 2, maxWidth: "70ch" }}>
         The data is <Link href="https://grouplens.org/datasets/movielens/">MovieLens</Link> ({results.name}): {count(size.ratings)} ratings
-        from {count(size.users)} users on {count(size.movies)} movies.
+        from {count(size.users)} users. It lists {count(size.movies_listed)} movies, and {count(size.movies)} of them have
+        at least one rating.
       </Typography>
       <List items={tested(results)} />
 

@@ -5,7 +5,8 @@
       "size": {
         "ratings": 100836,
         "users": 610,
-        "movies": 9724
+        "movies": 9724,
+        "movies_listed": 9742
       },
       "k": 10,
       "train_ratings": 80419,
@@ -40,7 +41,8 @@
         "better": 165,
         "same": 311,
         "worse": 116
-      }
+      },
+      "users_without_hit": 298
     }
   ]
 }

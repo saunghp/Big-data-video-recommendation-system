@@ -166,6 +166,7 @@ score(m) = ALS score(m) + sum over recent likes i of 0.85^i x similarity(like_i,
 
 ### Evaluation
 
+- **Data:** MovieLens ml-latest-small, with 100,836 ratings from 610 users. It lists 9,742 movies, and 9,724 of them have at least one rating.
 - **Split:** each user's oldest 80% of ratings for training, and the newest 20% for testing.
 - **Tuning:** on a validation split inside the training data. The test data is used once.
 - **Baseline:** movie averages for RMSE, and the most rated unseen movies for ranking.
@@ -179,7 +180,7 @@ score(m) = ALS score(m) + sum over recent likes i of 0.85^i x similarity(like_i,
 
 `evaluate.py` compares the two lists for each of the 592 scored users, using the files saved by steps 1 and 2. It stops if its scores differ from theirs. The totals go to `output/evaluation.json`, and `--publish` also adds them to the website's `/results` page, which can hold several datasets. For ml-latest-small:
 
-- ALS has the better NDCG@10 for 165 users, the baseline for 116, and 311 see no difference.
+- ALS has the better NDCG@10 for 165 users, the baseline for 116, and 311 see no difference. Of those 311, 298 had no hit in either list, and 13 had hits in both lists and the same score.
 - The average gain is 0.0161, with a 95% bootstrap confidence interval of 0.0045 to 0.0272.
 
 These scores are for the offline model. The real-time re-ranking has not been evaluated separately.

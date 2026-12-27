@@ -20,7 +20,7 @@ import numpy as np
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
-from step1_baseline import RELEVANT_RATING, movie_stats, recommend_popular
+from step1_baseline import RELEVANT_RATING, load, movie_stats, recommend_popular
 
 SAMPLES = 10_000  # for the confidence interval
 PUBLISHED = Path(__file__).resolve().parent / "website/app/results/results.json"
@@ -125,6 +125,8 @@ def main():
         )
         .first().asDict()
     )
+    _, listed = load(spark, Path(baseline["data"]))
+    size["movies_listed"] = listed.count()  # some movies have no ratings
     spark.stop()
 
     base_precision, base_ndcg = score(popular_lists, relevant, k)
@@ -166,6 +168,8 @@ def main():
             "same": int(same.sum()),
             "worse": int(((gain < 0) & ~same).sum()),
         },
+        # All of these are also in "same", because both of their scores are 0
+        "users_without_hit": int(((base_precision == 0) & (als_precision == 0)).sum()),
     }
     text = json.dumps(results, indent=2)
     (out / "evaluation.json").write_text(text + "\n")
