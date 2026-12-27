@@ -1,0 +1,156 @@
+# System design
+
+## Framework
+
+The system has an offline path for accuracy, a real-time path for speed, and a serving layer that combines them.
+
+| Layer | Technology | Why |
+|---|---|---|
+| Batch processing | Spark (PySpark, MLlib) | ALS is built in and scales to larger datasets |
+| Event queue | Kafka | Keeps likes safe if the stream stops, and separates the website from Spark |
+| Stream processing | Spark Structured Streaming | Uses the same engine and data as the batch job |
+| Fast store | Redis | Holds each user's current live list |
+| Permanent store | PostgreSQL | Holds batch results, movies and likes |
+| API | FastAPI | Same language as the recommendation code |
+| Website | Next.js, MUI, Zustand | Zustand tracks likes that are waiting for an update |
+
+## Module interactions
+
+### A like, in real time
+
+```mermaid
+sequenceDiagram
+  participant W as Website
+  participant A as API
+  participant K as Kafka
+  participant S as Spark stream
+  participant P as PostgreSQL
+  participant R as Redis
+  W->>A: POST /likes
+  A->>K: like event
+  A-->>W: 202 sent
+  K->>S: micro-batch
+  S->>P: save the like (not committed yet)
+  S->>S: re-rank this user
+  S->>R: new top 10
+  S->>P: commit
+  loop every second until the like shows up
+    W->>A: GET recommendations
+    A->>P: likes
+    A->>R: live list
+    A-->>W: list and likes
+  end
+```
+
+The like is committed only after the new list is in Redis. The website stops waiting when it sees the like, so it never shows the old list as if it were new. Processing the same event twice gives the same result, so a retry after a crash is safe.
+
+### The daily retrain
+
+1. `retrain.py` reads all ratings, plus the likes from PostgreSQL. A like counts as five stars.
+2. It trains implicit ALS with the settings chosen in step 2.
+3. `step3_save_to_db.py` replaces the PostgreSQL results in one transaction.
+4. The `output/production` link moves to the new run. The stream loads the new model before it handles the next like.
+5. The live lists in Redis are cleared, because the new model already includes those likes.
+
+If any step before the link moves fails, the live lists stay as they were. The last two runs are kept.
+
+### Where a list comes from
+
+| Order | Source | When |
+|---|---|---|
+| 1 | Redis (`live`) | The user liked something since the last retrain |
+| 2 | PostgreSQL (`als`) | The user was in the last training run |
+| 3 | PostgreSQL (`popular`) | New user, no history |
+
+## Recommendation algorithm
+
+### Offline: ALS matrix factorisation
+
+ALS learns a short list of numbers (factors) for each user and movie. The dot product of the two predicts how well they match. Two models are trained, because the metrics ask different questions:
+
+| Model | Predicts | Scored by | Chosen settings |
+|---|---|---|---|
+| Explicit ALS | The star rating | RMSE | rank 10, regularisation 0.2 |
+| Implicit ALS | What the user will choose | Precision@10, NDCG@10 | rank 10, regularisation 0.1, alpha 1.0 |
+
+The website uses the implicit model. Movies that a user has already rated are removed.
+
+**Similar movies** are found with cosine similarity between movie factors. Movies with fewer than 5 ratings are skipped, because their factors are unreliable.
+
+### Real-time: re-ranking
+
+For each candidate movie `m`:
+
+```
+score(m) = ALS score(m) + sum over recent likes i of 0.85^i x similarity(like_i, m)
+```
+
+- `i = 0` is the newest like, so older likes count less. The latest 20 are used.
+- The ALS score counts only for movies in the user's saved top 10.
+- Rated and liked movies are removed, and the best 10 are kept.
+- The like that adds most to a score is shown as "Because you liked ...".
+
+### Evaluation
+
+- **Split:** each user's oldest 80% of ratings for training, and the newest 20% for testing.
+- **Tuning:** on a validation split inside the training data. The test data is used once.
+- **Baseline:** movie averages for RMSE, and the most rated unseen movies for ranking.
+- **A hit** is a recommended movie that the user rated 4 or higher in the test period.
+
+| Metric | Baseline | ALS |
+|---|---|---|
+| RMSE | 1.0049 | 0.9461 |
+| Precision@10 | 0.0581 | 0.0735 |
+| NDCG@10 | 0.0756 | 0.0917 |
+
+These scores are for the offline model. The real-time re-ranking has not been evaluated separately.
+
+## Database
+
+```mermaid
+erDiagram
+  movies ||--o{ recommendations : "is recommended in"
+  movies ||--o{ similar_movies : "has"
+  movies ||--o| popular_movies : "may be"
+  movies ||..o{ likes : "receives"
+  movies {
+    int movie_id PK
+    text title
+    text_array genres
+    int tmdb_id
+  }
+  recommendations {
+    int user_id PK
+    int rank PK
+    int movie_id FK
+    real score
+  }
+  similar_movies {
+    int movie_id PK, FK
+    int rank PK
+    int similar_movie_id FK
+    real similarity
+  }
+  popular_movies {
+    int rank PK
+    int movie_id FK
+    int num_ratings
+    real avg_rating
+  }
+  likes {
+    int user_id PK
+    int movie_id PK
+    timestamptz liked_at
+  }
+```
+
+The first four tables are rebuilt by every retrain. `likes` is permanent, so it has no foreign key to `movies`, which would block the rebuild.
+
+Redis has one key per user, `recs:user:<id>`, with the live top 10 as JSON. It expires after 7 days.
+
+## Limitations
+
+- **Popularity bias:** well-known movies tend to appear similar to each other.
+- **Ratings, not views:** MovieLens has star ratings, while a real video service would mostly have watch history.
+- **Single machine:** Spark and Kafka each run on one node here. Both are designed to run on clusters.
+- **No sign-in:** the website lets anyone pick a user, which suits a demo only.
