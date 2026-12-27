@@ -11,7 +11,7 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import Link from "next/link";
 import Poster from "./poster";
-import { useStore, type Movie } from "./store";
+import { likedIds, useStore, type Movie } from "./store";
 import { shortTitle } from "./title";
 
 // Dark enough to keep white text readable on bright photos
@@ -19,20 +19,25 @@ export const SHADE = "linear-gradient(to top, rgba(20, 8, 14, 0.9), rgba(20, 8, 
 export const TEXT_SHADOW = "0 1px 10px rgba(20, 8, 14, 0.7)";
 
 export function useLiked(movie: Movie) {
-  return useStore(
-    (s) => s.pending.includes(movie.movie_id) || !!s.recs?.liked.includes(movie.movie_id),
-  );
+  return useStore((s) => likedIds(s).has(movie.movie_id));
+}
+
+/** A liked movie can't be dismissed. A removed like counts until Spark has finished removing it. */
+export function useCanDismiss(movie: Movie) {
+  const liked = useLiked(movie);
+  const changing = useStore((s) => s.pending.some((change) => change.movie.movie_id === movie.movie_id));
+  return !liked && !changing;
 }
 
 export function useDismissed(movie: Movie) {
   return useStore((s) => s.dismissed.includes(movie.movie_id));
 }
 
-/** A dismissed card leaves its row, so move the keyboard focus to the card next to it. */
-function focusNeighbour(button: HTMLElement) {
+/** The card is about to leave its list, so move the keyboard focus to the one next to it. */
+function focusNeighbour(button: HTMLElement, kind: "dismiss" | "like") {
   const item = button.closest("li");
   const neighbour = item?.nextElementSibling ?? item?.previousElementSibling;
-  const target = neighbour?.querySelector<HTMLElement>("[data-dismiss]:enabled") ?? neighbour?.querySelector("a");
+  const target = neighbour?.querySelector<HTMLElement>(`[data-${kind}]:enabled`) ?? neighbour?.querySelector("a");
   target?.focus({ preventScroll: true });
 }
 
@@ -55,12 +60,15 @@ type Props = {
   movie: Movie;
   sizes: string; // how wide the card is on screen
   genre?: string; // named first, for a row about this genre
+  leaves?: boolean; // removing the like takes the card out of the list
 };
 
-export default function MovieCard({ movie, sizes, genre }: Props) {
+export default function MovieCard({ movie, sizes, genre, leaves }: Props) {
   const liked = useLiked(movie);
   const dismissed = useDismissed(movie);
+  const canDismiss = useCanDismiss(movie);
   const like = useStore((s) => s.like);
+  const unlike = useStore((s) => s.unlike);
   const setDismissed = useStore((s) => s.setDismissed);
   const title = shortTitle(movie.title);
   const genres = genre ? [genre, ...movie.genres.filter((g) => g !== genre)] : movie.genres;
@@ -108,10 +116,10 @@ export default function MovieCard({ movie, sizes, genre }: Props) {
                 data-stay={dismissed || undefined}
                 onClick={(e) => {
                   if (e.detail > 1) return; // a double click would also dismiss the next card
-                  if (!dismissed) focusNeighbour(e.currentTarget);
+                  if (!dismissed) focusNeighbour(e.currentTarget, "dismiss");
                   setDismissed(movie, !dismissed);
                 }}
-                disabled={liked}
+                disabled={!canDismiss}
                 aria-label={dismissed ? `Undo not interested in ${title}` : `Not interested in ${title}`}
                 sx={ACTION}
               >
@@ -119,14 +127,19 @@ export default function MovieCard({ movie, sizes, genre }: Props) {
               </IconButton>
             </span>
           </Tooltip>
-          <Tooltip title={liked ? "Liked" : "Like"}>
+          <Tooltip title={liked ? "Remove like" : "Like"}>
             <span>
               <IconButton
+                data-like
                 data-stay={liked || undefined}
-                onClick={() => like(movie)}
-                disabled={liked}
-                aria-label={liked ? `Liked ${title}` : `Like ${title}`}
-                sx={{ ...ACTION, "&.Mui-disabled": { ...ACTION["&.Mui-disabled"], color: "primary.main" } }}
+                onClick={(e) => {
+                  if (e.detail > 1) return; // a double click would also undo the first click
+                  if (liked && leaves) focusNeighbour(e.currentTarget, "like");
+                  if (liked) unlike(movie);
+                  else like(movie);
+                }}
+                aria-label={liked ? `Remove like of ${title}` : `Like ${title}`}
+                sx={{ ...ACTION, color: liked ? "primary.main" : ACTION.color }}
               >
                 {liked ? <Favorite /> : <FavoriteBorder />}
               </IconButton>

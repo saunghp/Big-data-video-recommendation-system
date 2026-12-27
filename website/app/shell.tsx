@@ -16,8 +16,26 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { useStore } from "./store";
+import { likedIds, useStore } from "./store";
 import { shortTitle } from "./title";
+
+function MyLikes() {
+  const count = useStore((s) => (s.recs ? likedIds(s).size : null)); // unknown while loading
+  return (
+    <Button
+      component={Link}
+      href="/likes"
+      color="inherit"
+      aria-label={count === null ? undefined : `My likes, ${count}`}
+      sx={{ whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}
+    >
+      My likes
+      <Box component="span" sx={{ ml: 1, minWidth: "2ch", color: "primary.main" }}>
+        {count}
+      </Box>
+    </Button>
+  );
+}
 
 function Header() {
   const { search, query } = useStore();
@@ -95,6 +113,7 @@ function Header() {
               },
             }}
           />
+          <MyLikes />
         </Stack>
       </Container>
     </AppBar>
@@ -135,6 +154,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const undo = useStore((s) => s.undo);
   const clearUndo = useStore((s) => s.clearUndo);
   const setDismissed = useStore((s) => s.setDismissed);
+  const like = useStore((s) => s.like);
 
   useEffect(() => {
     start();
@@ -153,13 +173,17 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       <Snackbar open={updating && !undo && !message} message="Updating your recommendations…" />
       {undo && (
         <Snackbar
-          key={undo.movie_id}
+          key={`${undo.movie.movie_id}-${!!undo.removed}`}
           open
           autoHideDuration={8000}
           onClose={(_, why) => why !== "clickaway" && clearUndo()}
-          message={`${shortTitle(undo.title)} is hidden`}
+          message={`${shortTitle(undo.movie.title)} ${undo.removed ? "was removed from My likes" : "is hidden"}`}
           action={
-            <Button size="small" color="inherit" onClick={() => setDismissed(undo, false)}>
+            <Button
+              size="small"
+              color="inherit"
+              onClick={() => (undo.removed ? like(undo.movie, undo.removed) : setDismissed(undo.movie, false))}
+            >
               Undo
             </Button>
           }

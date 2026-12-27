@@ -3,11 +3,11 @@
 import NotInterested from "@mui/icons-material/NotInterested";
 import Undo from "@mui/icons-material/Undo";
 import Button from "@mui/material/Button";
-import { useDismissed, useLiked } from "./card";
+import { useCanDismiss, useDismissed } from "./card";
 import { useStore, type Movie } from "./store";
 
 export default function DismissButton({ movie }: { movie: Movie }) {
-  const liked = useLiked(movie);
+  const canDismiss = useCanDismiss(movie);
   const dismissed = useDismissed(movie);
   const setDismissed = useStore((s) => s.setDismissed);
   return (
@@ -16,7 +16,7 @@ export default function DismissButton({ movie }: { movie: Movie }) {
       size="large"
       color="inherit"
       startIcon={dismissed ? <Undo /> : <NotInterested />}
-      disabled={liked}
+      disabled={!canDismiss}
       onClick={(e) => {
         if (e.detail > 1) return; // a double click would also dismiss the movie that comes next
         setDismissed(movie, !dismissed);

@@ -10,6 +10,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import Banner from "./banner";
 import MovieCard from "./card";
+import { grid, GRID_SIZES } from "./grid";
 import MovieRow, { LoadingRow } from "./row";
 import { ApiDown } from "./shell";
 import { useStore, type Movie } from "./store";
@@ -67,13 +68,6 @@ function Hero({ movie }: { movie: Movie }) {
   );
 }
 
-const grid = {
-  display: "grid",
-  gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr", md: "1fr 1fr 1fr" },
-  columnGap: 2.5,
-  rowGap: 4,
-};
-
 function Movies({ movies }: { movies: Movie[] }) {
   return (
     <Box sx={grid}>
@@ -81,7 +75,7 @@ function Movies({ movies }: { movies: Movie[] }) {
         <MovieCard
           key={movie.movie_id}
           movie={movie}
-          sizes="(max-width: 600px) 100vw, (max-width: 900px) 50vw, 380px"
+          sizes={GRID_SIZES}
         />
       ))}
     </Box>
@@ -124,7 +118,7 @@ function SearchResults() {
 }
 
 function HomeView() {
-  const { recs, recsStatus, rows, pending, dismissed, deleteData } = useStore();
+  const { recs, recsStatus, rows, dismissed } = useStore();
   if (recsStatus === "failed") return <ApiDown />;
   if (!recs) {
     return (
@@ -142,13 +136,6 @@ function HomeView() {
       <MovieRow
         title={recs.source === "top_rated" ? "Top rated" : recs.source === "popular" ? "Popular with everyone" : "Top picks"}
         movies={rest}
-        action={
-          (recs.liked.length > 0 || dismissed.length > 0) && (
-            <Button color="inherit" onClick={deleteData} disabled={pending.length > 0}>
-              Reset choices
-            </Button>
-          )
-        }
       />
       {rows ? (
         rows.map((row) => (

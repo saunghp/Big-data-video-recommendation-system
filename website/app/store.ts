@@ -14,18 +14,32 @@ type Recommendations = {
   movies: Movie[];
   liked: number[];
   dismissed: number[];
-  refreshing: boolean; // the old list has expired, and Spark is making a new one
+  last_event: number; // the time of the newest change that Spark has finished
+  refreshing: boolean; // Spark is still working on the list
 };
 export type Row = { id: string; title: string; movies: Movie[] };
+export type LikedMovie = Movie & { liked_at: number };
+
+/** A like, or a removed like, that is not in the recommendations yet. */
+type Change = {
+  movie: Movie;
+  liked: boolean;
+  likedAt: number | null; // for the order on "My likes", and to put a removed like back in its place
+  ts?: number; // when the API sent it to Spark
+  failed?: boolean;
+};
+type UndoOffer = { movie: Movie; removed?: Change }; // removed: a like. Otherwise a dismissal
 type Status = "loading" | "ready" | "failed";
 
 type State = {
   recs: Recommendations | null;
   recsStatus: Status;
   rows: Row[] | null; // null while loading
-  pending: number[]; // liked, but not in the recommendations yet
+  pending: Change[]; // the last change of each movie, until Spark has finished it
+  likes: LikedMovie[] | null; // for "My likes". Null until they have loaded
+  likesFailed: boolean;
   dismissed: number[]; // "Not interested", including what is still being saved
-  undo: Movie | null; // just dismissed, so Undo is offered
+  undo: UndoOffer | null;
   message: string;
 
   query: string;
@@ -34,7 +48,9 @@ type State = {
 
   start: () => void;
   search: (query: string) => Promise<void>;
-  like: (movie: Movie) => Promise<void>;
+  like: (movie: Movie, removed?: Change) => Promise<void>;
+  unlike: (movie: Movie) => Promise<void>;
+  loadLikes: () => Promise<void>;
   setDismissed: (movie: Movie, dismissed: boolean) => Promise<void>;
   clearUndo: () => void;
   deleteData: () => Promise<void>;
@@ -51,6 +67,7 @@ async function call<T>(path: string, options?: RequestInit): Promise<T> {
 let polling = false;
 let rowsRequest = 0;
 let recsRequest = 0;
+let likesRequest = 0;
 let saving: Promise<unknown> = Promise.resolve();
 const changing = new Map<number, { dismissed: boolean }>(); // dismissals that are not saved yet
 
@@ -58,13 +75,23 @@ const changing = new Map<number, { dismissed: boolean }>(); // dismissals that a
  * Changes are saved one at a time, in order. The first one creates the guest, so the
  * next must wait for the cookie, or it would create a second guest.
  */
-function save(path: string, options: RequestInit) {
-  const saved = saving.then(() => call(path, options));
+function save<T>(path: string, options: () => RequestInit) {
+  const saved = saving.then(() => call<T>(path, options()));
   saving = saved.catch(() => {});
   return saved;
 }
 
 const without = (ids: number[], id: number) => ids.filter((other) => other !== id);
+
+/** What the guest likes, including clicks that Spark has not finished yet. */
+export function likedIds({ recs, pending }: Pick<State, "recs" | "pending">) {
+  const ids = new Set(recs?.liked);
+  for (const { movie, liked } of pending) {
+    if (liked) ids.add(movie.movie_id);
+    else ids.delete(movie.movie_id);
+  }
+  return ids;
+}
 
 export const useStore = create<State>((set, get) => {
   // Keeps the old rows if this fails. The top picks work without them.
@@ -84,7 +111,7 @@ export const useStore = create<State>((set, get) => {
       set((s) => ({
         recs,
         recsStatus: "ready",
-        pending: s.pending.filter((id) => !recs.liked.includes(id)),
+        pending: s.pending.filter(({ ts }) => !ts || ts > recs.last_event),
         dismissed: [
           ...recs.dismissed.filter((id) => !changing.has(id)),
           ...[...changing].filter(([, change]) => change.dismissed).map(([id]) => id),
@@ -97,7 +124,7 @@ export const useStore = create<State>((set, get) => {
     }
   }
 
-  // Spark needs a moment, so check every second until the new likes or the new list show up
+  // Spark needs a moment, so check every second until it has finished the changes or the new list
   async function waitForUpdate() {
     if (polling) return;
     polling = true;
@@ -116,11 +143,34 @@ export const useStore = create<State>((set, get) => {
     }
   }
 
+  /** Shows the change at once, sends it to Spark, and takes it back if it can't be sent. */
+  async function changeLike(change: Change, path: string, options: () => RequestInit) {
+    const id = change.movie.movie_id;
+    const others = () => get().pending.filter((other) => other.movie.movie_id !== id);
+    const current = () => get().pending.includes(change); // false after another click on this movie
+    const before = get().pending.find((other) => other.movie.movie_id === id);
+    set({ pending: [...others(), change] });
+    try {
+      const sent = await save<{ ts: number; liked_at: number | null }>(path, options);
+      const known = !change.liked && before?.liked && !before.failed ? before.likedAt : null;
+      Object.assign(change, { ts: sent.ts, likedAt: known ?? sent.liked_at });
+      waitForUpdate();
+      return true;
+    } catch {
+      change.failed = true;
+      if (current()) set({ pending: before && !before.failed ? [...others(), before] : others() });
+      waitForUpdate();
+      return false;
+    }
+  }
+
   return {
     recs: null,
     recsStatus: "loading",
     rows: null,
     pending: [],
+    likes: null,
+    likesFailed: false,
     dismissed: [],
     undo: null,
     message: "",
@@ -145,27 +195,47 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    like: async (movie) => {
+    like: async (movie, removed) => {
       const id = movie.movie_id;
       const wasDismissed = get().dismissed.includes(id);
-      const change = { dismissed: false }; // the API cancels "Not interested" when it gets a like
-      if (wasDismissed) changing.set(id, change);
-      set((s) => ({ pending: [...s.pending, id], dismissed: without(s.dismissed, id), undo: null, message: "" }));
-      try {
-        await save("/me/likes", {
+      const shown = { dismissed: false }; // the API cancels "Not interested" when it gets a like
+      if (wasDismissed) changing.set(id, shown);
+      set((s) => ({ dismissed: without(s.dismissed, id), undo: null, message: "" }));
+      const sent = await changeLike(
+        { movie, liked: true, likedAt: removed ? removed.likedAt : Date.now() },
+        "/me/likes",
+        () => ({
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ movie_id: id }),
-        });
-        if (changing.get(id) === change) changing.delete(id);
-        waitForUpdate();
+          // By now the removal has been answered, so its old time is known
+          body: JSON.stringify({ movie_id: id, liked_at: removed?.likedAt }),
+        }),
+      );
+      if (changing.get(id) === shown) changing.delete(id);
+      if (sent) return;
+      set((s) => ({
+        dismissed: wasDismissed ? [...s.dismissed, id] : s.dismissed,
+        message: "The like wasn't sent. Check that the API and Kafka are running.",
+      }));
+    },
+
+    unlike: async (movie) => {
+      const removed: Change = { movie, liked: false, likedAt: null };
+      set({ undo: { movie, removed }, message: "" });
+      if (await changeLike(removed, `/me/likes/${movie.movie_id}`, () => ({ method: "DELETE" }))) return;
+      set((s) => ({
+        undo: s.undo?.removed === removed ? null : s.undo,
+        message: "The like wasn't removed. Check that the API and Kafka are running.",
+      }));
+    },
+
+    loadLikes: async () => {
+      const request = ++likesRequest;
+      try {
+        const likes = await call<LikedMovie[]>("/me/likes");
+        if (request === likesRequest) set({ likes, likesFailed: false });
       } catch {
-        if (changing.get(id) === change) changing.delete(id);
-        set((s) => ({
-          pending: without(s.pending, id),
-          dismissed: wasDismissed ? [...s.dismissed, id] : s.dismissed,
-          message: "The like wasn't sent. Check that the API and Kafka are running.",
-        }));
+        if (request === likesRequest) set({ likesFailed: true });
       }
     },
 
@@ -178,8 +248,8 @@ export const useStore = create<State>((set, get) => {
 
       changing.set(id, change);
       show(dismissed);
-      set({ undo: dismissed ? movie : null, message: "" });
-      const saved = await save(`/me/dismissed/${id}`, { method: dismissed ? "PUT" : "DELETE" }).then(
+      set({ undo: dismissed ? { movie } : null, message: "" });
+      const saved = await save(`/me/dismissed/${id}`, () => ({ method: dismissed ? "PUT" : "DELETE" })).then(
         () => true,
         () => false,
       );
@@ -196,8 +266,8 @@ export const useStore = create<State>((set, get) => {
     deleteData: async () => {
       const before = get().pending;
       try {
-        await save("/me", { method: "DELETE" });
-        set((s) => ({ undo: null, message: "", pending: s.pending.filter((id) => !before.includes(id)) }));
+        await save("/me", () => ({ method: "DELETE" }));
+        set((s) => ({ undo: null, message: "", likes: null, pending: s.pending.filter((change) => !before.includes(change)) }));
         await loadRecs();
       } catch {
         set({ message: "Your data wasn't deleted. Check that the API and Redis are running." });

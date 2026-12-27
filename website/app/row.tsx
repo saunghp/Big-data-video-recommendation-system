@@ -7,7 +7,7 @@ import IconButton from "@mui/material/IconButton";
 import Skeleton from "@mui/material/Skeleton";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import MovieCard from "./card";
 import { useStore, type Movie } from "./store";
 
@@ -26,11 +26,10 @@ type Props = {
   title: string;
   movies: Movie[];
   genre?: string; // the row is about this genre
-  action?: ReactNode;
 };
 
 /** Movies that scroll sideways: swipe, use the arrows, or press Tab. */
-export default function MovieRow({ title, movies, genre, action }: Props) {
+export default function MovieRow({ title, movies, genre }: Props) {
   const dismissed = useStore((s) => s.dismissed);
   const visible = movies.filter((movie) => !dismissed.includes(movie.movie_id));
   const list = useRef<HTMLUListElement>(null);
@@ -67,7 +66,6 @@ export default function MovieRow({ title, movies, genre, action }: Props) {
         <Typography id={headingId} variant="h2" sx={{ ...HEADING, flexGrow: 1, minWidth: 0, overflowWrap: "anywhere" }}>
           {title}
         </Typography>
-        {action}
         <Box sx={{ display: "flex", flexShrink: 0 }}>
           <IconButton onClick={() => scroll(-1)} disabled={!canScroll.left} aria-label={`Scroll ${title} left`}>
             <ChevronLeft />

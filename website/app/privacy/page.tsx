@@ -26,7 +26,7 @@ const parts = [
   },
   {
     title: "Deleting it",
-    text: "Choose “Reset choices” on the home page. Your choices and recommendations are removed at once. Two copies take longer: the message queue keeps each like for about a day, and if you have liked 20 or more movies, they stay in the files of the last two training runs, normally for up to two days. Neither is used to show you anything.",
+    text: "Choose “Reset choices” on the “My likes” page. Your choices and recommendations are removed at once. Two copies take longer: the message queue keeps each like for about a day, and if you have liked 20 or more movies, they stay in the files of the last two training runs, normally for up to two days. Neither is used to show you anything.",
   },
 ];
 

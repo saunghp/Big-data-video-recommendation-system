@@ -35,15 +35,25 @@ sequenceDiagram
   S->>S: re-rank this guest
   S->>R: new list (up to 50)
   S->>P: commit
-  loop every second until the like shows up
+  loop every second until Spark has finished it
     W->>A: GET recommendations
-    A->>P: likes
+    A->>P: likes and last_event
     A->>R: live list
     A-->>W: list and likes
   end
 ```
 
-The like is committed only after the new list is in Redis. The website stops waiting when it sees the like, so it never shows the old list as if it were new. Processing the same event twice gives the same result, so a retry after a crash is safe.
+The like and the guest's `last_event` (the time of the newest finished event) are committed only after the new list is in Redis. The website stops waiting when `last_event` reaches its own click, so it never shows the old list as if it were new. The API also keeps the time of the newest click in Redis for a minute (`sent:<id>`), so a page that is reloaded in between keeps waiting. Processing the same event twice gives the same result, so a retry after a crash is safe.
+
+### Removing a like
+
+The filled heart removes a like on every page, and `/likes` lists all of them. The removal is an `unlike` event in the same Kafka partition as the like. If the API deleted the row itself, a like that Spark had not saved yet would come back a moment later.
+
+- Spark deletes the like and makes the list again from the likes that are left. The "Because you liked" row goes too, and the next retrain does not see the like.
+- If one batch has several clicks on a movie, only the last one counts.
+- Without any likes, the live list is deleted and the guest sees the top rated movies.
+- Undo sends the like again with its old time, so it returns to its old place.
+- For guests with 20 or more likes, the model may already know the removed like. That influence stays until the next retrain, and a retrain that is already running may still include it.
 
 ### Guests
 
@@ -59,7 +69,7 @@ There is no login. The first like or dismissal creates a guest, so people who on
 
 The browser only talks to Next.js, which forwards `/backend/...` to FastAPI at `API_URL`. The website sends changes one at a time, so two quick clicks can't create two guests.
 
-**Deleting.** "Reset choices" on the home page removes the guest, likes, dismissals and lists in one transaction. The stream locks the guest while it saves a like, and drops likes from guests that no longer exist, so a like that is still in Kafka can't bring data back. The retrain job also deletes guests who have not visited for 90 days, before it trains.
+**Deleting.** "Reset choices" on the My likes page removes the guest, likes, dismissals and lists in one transaction. The stream locks the guest while it saves a like, and drops likes from guests that no longer exist, so a like that is still in Kafka can't bring data back. The retrain job also deletes guests who have not visited for 90 days, before it trains.
 
 Two copies last longer: Kafka keeps messages for about a day, and the files of the last two training runs include guests with 20 or more likes.
 
@@ -226,6 +236,7 @@ erDiagram
     int guest_id PK
     bytea code_hash
     timestamptz last_visit
+    bigint last_event
   }
   guests ||..o{ likes : "gives"
   guests ||..o{ dismissed : "gives"

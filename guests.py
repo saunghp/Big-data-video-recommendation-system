@@ -28,8 +28,13 @@ def create_guests_table(conn):
                    guest_id   INTEGER GENERATED ALWAYS AS IDENTITY
                               (START WITH {FIRST_GUEST} MINVALUE {FIRST_GUEST}) PRIMARY KEY,
                    code_hash  BYTEA NOT NULL UNIQUE,
-                   last_visit TIMESTAMPTZ NOT NULL DEFAULT now()
+                   last_visit TIMESTAMPTZ NOT NULL DEFAULT now(),
+                   last_event BIGINT NOT NULL DEFAULT 0
                )"""
+        )
+        # The time of the newest event that Spark has finished. Older databases lack it
+        conn.execute(
+            "ALTER TABLE guests ADD COLUMN IF NOT EXISTS last_event BIGINT NOT NULL DEFAULT 0"
         )
 
 

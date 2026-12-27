@@ -152,11 +152,13 @@ def movie_ids(table, user_id, order="movie_id"):
     return [r["movie_id"] for r in query(sql, (user_id,))]
 
 
-def send(event_type, guest, movie_id=None):
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def send(event_type, guest, ts, **data):
     """Put an event in the queue for Kafka. Returns a list that will hold the outcome."""
-    event = {"user_id": guest, "type": event_type, "ts": int(time.time() * 1000)}
-    if movie_id:
-        event["movie_id"] = movie_id
+    event = {"user_id": guest, "type": event_type, "ts": ts, **data}
     outcome = []
     try:
         producer.produce(
@@ -170,11 +172,32 @@ def send(event_type, guest, movie_id=None):
     return outcome
 
 
+def send_and_wait(event_type, guest, ts, **data):
+    """Returns True once Kafka has the event."""
+    outcome = send(event_type, guest, ts, **data)
+    producer.flush(6)
+    if not outcome or outcome[0] is not None:
+        return False
+    try:
+        store.set(f"sent:{guest}", ts, ex=60)  # so that a reloaded page also waits for Spark
+    except redis.RedisError:
+        pass
+    return True
+
+
+def is_waiting(guest, last_event):
+    """Whether Spark is still working on a change from the last minute."""
+    try:
+        return int(store.get(f"sent:{guest}") or 0) > last_event
+    except redis.RedisError:
+        return False
+
+
 def ask_for_list(guest):
     """The guest's list has expired, so Spark makes a new one. Asks at most twice a minute."""
     try:
         if store.set(f"refresh:{guest}", 1, nx=True, ex=30):
-            send("refresh", guest)
+            send("refresh", guest, now_ms())
             producer.poll(0)
         return True
     except redis.RedisError:
@@ -212,6 +235,7 @@ me = APIRouter(prefix="/me", dependencies=[Depends(check_site)])
 
 class Like(BaseModel):
     movie_id: int = Field(ge=1, le=2_000_000_000)
+    liked_at: int | None = Field(default=None, ge=0)  # Undo sends the time of the old like
 
 
 def check_movie(movie_id):
@@ -227,9 +251,9 @@ def like(body: Like, response: Response, guest: Guest):
     if guest is None:  # Spark only accepts likes from guests that exist
         with pool.connection() as conn:
             guest, code = create_guest(conn)
-    outcome = send("like", guest, body.movie_id)
-    producer.flush(6)
-    if not outcome or outcome[0] is not None:
+    ts = now_ms()
+    liked_at = ts if body.liked_at is None else min(body.liked_at, ts)
+    if not send_and_wait("like", guest, ts, movie_id=body.movie_id, liked_at=liked_at):
         if code:
             with pool.connection() as conn:
                 delete_guests(conn, [guest])
@@ -240,7 +264,39 @@ def like(body: Like, response: Response, guest: Guest):
         )
     if code:
         set_cookie(response, code)
-    return {"status": "sent"}
+    return {"ts": ts, "liked_at": liked_at}
+
+
+@me.get("/likes")
+def my_likes(guest: Guest):
+    """The movies that the guest likes, newest first."""
+    rows = query(
+        """SELECT m.movie_id, m.title, m.genres, m.tmdb_id,
+                  round(extract(epoch FROM l.liked_at) * 1000)::bigint AS liked_at
+           FROM likes l JOIN movies m USING (movie_id)
+           WHERE l.user_id = %s ORDER BY l.liked_at DESC""",
+        (guest,),
+    )
+    return [tidy(r) for r in rows]
+
+
+@me.delete("/likes/{movie_id}", status_code=202)
+def unlike(movie_id: MovieId, guest: Guest):
+    """
+    Remove a like. This goes through Kafka too, so that it can't overtake a like that
+    Spark has not saved yet. Returns when the movie was liked, which Undo needs.
+    """
+    if guest is None:
+        raise HTTPException(404, "There are no likes")
+    old = query(
+        """SELECT round(extract(epoch FROM liked_at) * 1000)::bigint AS liked_at
+           FROM likes WHERE user_id = %s AND movie_id = %s""",
+        (guest, movie_id),
+    )
+    ts = now_ms()
+    if not send_and_wait("unlike", guest, ts, movie_id=movie_id):
+        raise HTTPException(503, "Kafka is not running")
+    return {"ts": ts, "liked_at": old[0]["liked_at"] if old else None}
 
 
 @me.put("/dismissed/{movie_id}", status_code=204)
@@ -281,7 +337,7 @@ def delete_my_data(response: Response, guest: Guest):
             with pool.connection() as conn:
                 delete_guests(conn, [guest])
                 # Before the commit, so either everything is deleted or nothing is
-                store.delete(f"recs:user:{guest}", f"refresh:{guest}")
+                store.delete(f"recs:user:{guest}", f"refresh:{guest}", f"sent:{guest}")
         except redis.RedisError:
             raise HTTPException(503, "Redis is not running")
     response.delete_cookie(COOKIE, secure=True, httponly=True, samesite="lax")
@@ -292,7 +348,9 @@ def get_recommendations(guest, limit=10):
     Guests with likes get the live list first, then the saved one, then popular movies,
     until the list is full. Everybody else gets the top rated movies.
     """
-    # Read the likes first. The stream saves a like only after its new list is in Redis.
+    # Read these in this order. The stream commits the likes and last_event together, after
+    # the new list is in Redis, so the likes and the list are at least as new as last_event.
+    found = query("SELECT last_event FROM guests WHERE guest_id = %s", (guest,))
     liked = movie_ids("likes", guest, "liked_at DESC")
     dismissed = movie_ids("dismissed", guest)
     hide = {*liked, *dismissed, *movie_ids("rated_movies", guest)}
@@ -305,13 +363,15 @@ def get_recommendations(guest, limit=10):
                 movies.append({**movie, "rank": len(movies) + 1})
                 sources.append(source)
 
-    refreshing = False
+    last_event = found[0]["last_event"] if found else 0
+    refreshing = bool(found) and is_waiting(guest, last_event)
     if liked:
         live = get_live(guest)
         fill("live", live or [])
         if len(movies) < limit:
             saved = get_saved(guest)
-            refreshing = live is None and not saved and ask_for_list(guest)
+            if live is None and not saved:
+                refreshing = ask_for_list(guest) or refreshing
             fill("als", saved)
         if len(movies) < limit:
             fill("popular", get_popular(limit, hide))
@@ -322,7 +382,8 @@ def get_recommendations(guest, limit=10):
         "movies": movies,
         "liked": liked,
         "dismissed": dismissed,
-        "refreshing": refreshing,  # Spark is making a new list
+        "last_event": last_event,
+        "refreshing": refreshing,  # Spark is still working on the list
     }
 
 

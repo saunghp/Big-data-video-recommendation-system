@@ -12,8 +12,9 @@ For every "like" that arrives from Kafka:
     4. Save the new list to Redis, where the API reads it. The website shows 10,
        and the rest take the place of movies that the user dismisses
 
-A "refresh" event does the same without a new like. It is sent when a guest has likes
-but no list, and after a retrain.
+An "unlike" event removes the like, and then does the same with the likes that are left.
+A "refresh" event only makes the list again. It is sent when a guest has likes but no
+list, and after a retrain.
 """
 
 import argparse
@@ -36,7 +37,7 @@ from likes import create_likes_table
 KAFKA = os.environ.get("KAFKA_SERVERS", "localhost:9092")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 TOPIC = "events"
-EVENT_SCHEMA = "user_id INT, movie_id INT, type STRING, ts LONG"
+EVENT_SCHEMA = "user_id INT, movie_id INT, type STRING, ts LONG, liked_at LONG"
 
 RECENT_LIKES = 20  # how many of the latest likes affect the result
 DECAY = 0.85  # each older like counts 15% less than the one after it
@@ -92,10 +93,12 @@ def read_events(spark):
 
 def parse_events(events):
     return (
-        events.select(F.from_json(F.col("value").cast("string"), EVENT_SCHEMA).alias("e"))
-        .select("e.*")
+        events.select(
+            F.from_json(F.col("value").cast("string"), EVENT_SCHEMA).alias("e"), "offset"
+        )
+        .select("e.*", "offset")
         .filter("user_id IS NOT NULL AND ts IS NOT NULL")
-        .filter("type = 'refresh' OR (type = 'like' AND movie_id IS NOT NULL)")
+        .filter("type = 'refresh' OR (type IN ('like', 'unlike') AND movie_id IS NOT NULL)")
     )
 
 
@@ -161,7 +164,8 @@ def make_batch_handler(spark, store, args):
     current["tables"] = load_tables(spark, current["folder"], args.db)
 
     def handle(batch, batch_id):
-        events = batch.collect()
+        # A guest's events share a partition, so the offset gives their order
+        events = sorted(batch.collect(), key=lambda e: e["offset"])
         if not events:
             return
         start = time.time()
@@ -177,12 +181,22 @@ def make_batch_handler(spark, store, args):
         with psycopg.connect(args.db) as conn:
             # Deleting a guest waits until this is saved, and then removes it too
             guests = lock_guests(conn, {e["user_id"] for e in events})
-            likes = [e for e in events if e["type"] == "like" and e["user_id"] in guests]
+            events = [e for e in events if e["user_id"] in guests]
+            if not events:
+                return
+            # Only the last click on each movie counts
+            changes = {(e["user_id"], e["movie_id"]): e for e in events if e["type"] != "refresh"}
+            likes = [e for e in changes.values() if e["type"] == "like"]
+            unlikes = [e for e in changes.values() if e["type"] == "unlike"]
+            conn.cursor().executemany(
+                "DELETE FROM likes WHERE user_id = %s AND movie_id = %s",
+                [(e["user_id"], e["movie_id"]) for e in unlikes],
+            )
             # Saving the same like twice changes nothing, so a retry is safe
             conn.cursor().executemany(
                 """INSERT INTO likes VALUES (%s, %s, to_timestamp(%s / 1000.0))
                    ON CONFLICT (user_id, movie_id) DO UPDATE SET liked_at = excluded.liked_at""",
-                [(e["user_id"], e["movie_id"], e["ts"]) for e in likes],
+                [(e["user_id"], e["movie_id"], e["liked_at"] or e["ts"]) for e in likes],
             )
             liked = {}
             for user, movie in conn.execute(
@@ -190,8 +204,6 @@ def make_batch_handler(spark, store, args):
                 (guests,),
             ):
                 liked.setdefault(user, []).append(movie)
-            if not liked:
-                return
             weighted = [
                 (user, movie, DECAY**i if i < RECENT_LIKES else 0.0)
                 for user in liked
@@ -199,18 +211,25 @@ def make_batch_handler(spark, store, args):
             ]
 
             movies = {user: [] for user in liked}
-            for r in rerank(spark, weighted, *current["tables"], args.k):
-                movies[r["userId"]].append({"movie_id": r["movieId"], "because": r["because"]})
+            if weighted:
+                for r in rerank(spark, weighted, *current["tables"], args.k):
+                    movies[r["userId"]].append({"movie_id": r["movieId"], "because": r["because"]})
             pipe = store.pipeline()
+            for user in set(guests) - set(liked):  # the last like was removed
+                pipe.delete(f"recs:user:{user}")
             for user in liked:
                 pipe.set(f"recs:user:{user}", json.dumps(movies[user]), ex=KEEP_SECONDS)
             pipe.execute()
-            # The likes are committed here, after Redis has the new list. The website
-            # stops waiting when it sees the like, so the list must be ready by then.
+            conn.cursor().executemany(
+                "UPDATE guests SET last_event = greatest(last_event, %s) WHERE guest_id = %s",
+                [(e["ts"], e["user_id"]) for e in events],
+            )
+            # Everything is committed here, after Redis has the new list. The website stops
+            # waiting when it sees the new last_event, so the list must be ready by then.
 
         delay = time.time() - min(e["ts"] for e in events) / 1000
         print(
-            f"{len(likes)} like(s), {len(liked)} guest(s): "
+            f"{len(likes)} like(s), {len(unlikes)} removed, {len(guests)} guest(s): "
             f"updated in {time.time() - start:.1f}s, {delay:.1f}s after the first event",
             flush=True,
         )
