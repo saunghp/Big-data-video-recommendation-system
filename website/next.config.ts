@@ -1,9 +1,12 @@
 import type { NextConfig } from "next";
+import { API } from "./app/api";
 
 const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  // The browser only talks to this site, so the guest cookie belongs to one address
+  rewrites: async () => [{ source: "/backend/:path*", destination: `${API}/:path*` }],
   turbopack: {
     rules: {
       "*.css": {

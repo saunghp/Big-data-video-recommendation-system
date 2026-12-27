@@ -36,9 +36,11 @@ flowchart LR
   API -- likes --> K
 ```
 
-- **Offline:** a daily job retrains on all ratings plus new likes.
-- **Real-time:** each like re-ranks that user's list.
-- **New users** see popular movies until their first like.
+- **Offline:** a daily job retrains on all ratings, plus the likes of guests who have 20 or more.
+- **Real-time:** each like re-ranks that guest's list, from the first like on.
+- **Guests:** there is no login. The first like or "Not interested" creates a guest, whose secret code is kept in a secure cookie. PostgreSQL only stores the code's hash.
+- **New visitors** see the top rated movies until their first like.
+- **Privacy:** no names, emails or locations. Guests can delete their data at any time, and it is deleted after 90 days without a visit.
 - **If Redis is down,** the API falls back to PostgreSQL.
 
 The full design is in [docs/design.md](docs/design.md).
@@ -55,7 +57,7 @@ sudo apt install openjdk-17-jdk python3-venv nodejs npm postgresql
 2. Set up once: `bash setup.sh`
 3. Optional, for movie images: get a free [TMDB](https://www.themoviedb.org/settings/api) API key (v3) and put `TMDB_API_KEY=your_key` in `website/.env.local`. Without it, the website draws its own artwork.
 4. Start everything: `bash start.sh`
-5. Open http://localhost:3000
+5. Open http://localhost:3000. Use Chrome or Edge, because Safari only keeps secure cookies on HTTPS sites.
 
 Logs are in `logs/`. Press Ctrl+C to stop.
 
@@ -71,6 +73,7 @@ Logs are in `logs/`. Press Ctrl+C to stop.
 | `step5_stream.py` | Real-time updates |
 | `retrain.py` | Daily offline retraining |
 | `likes.py` | The tables that keep likes and dismissed movies |
+| `guests.py` | Create, find and delete guests |
 | `website/` | Next.js, TypeScript, MUI and Zustand |
 
 ## Data

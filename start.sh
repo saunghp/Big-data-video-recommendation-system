@@ -27,7 +27,7 @@ trap 'stop; exit 0' INT TERM
 trap stop EXIT
 
 export PYTHONUNBUFFERED=1
-uvicorn step4_api:app            > logs/api.log 2>&1 &
+uvicorn step4_api:app --no-access-log > logs/api.log 2>&1 &
 python step5_stream.py           > logs/stream.log 2>&1 &
 python retrain.py --every-hours 24 > logs/retrain.log 2>&1 &
 (cd website && exec npm run dev) > logs/website.log 2>&1 &

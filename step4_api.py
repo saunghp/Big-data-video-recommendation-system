@@ -5,7 +5,11 @@ Run step3_save_to_db.py first, then:
     pip install fastapi uvicorn psycopg-pool confluent-kafka redis
     uvicorn step4_api:app --reload
 
-Then open http://localhost:8000/docs to try every endpoint in the browser.
+Then open http://localhost:8000/docs to see every endpoint. The ones that change
+something only accept requests from the website.
+
+Everything under /me is about the guest whose secret code is in the cookie. The browser
+never sends a user id, so there is none to change.
 """
 
 import json
@@ -18,16 +22,25 @@ from typing import Annotated
 
 import redis
 from confluent_kafka import KafkaException, Producer
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
-from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
+from guests import (
+    KEEP_DAYS,
+    create_guest,
+    create_guests_table,
+    delete_guests,
+    find_guest,
+    lock_guests,
+)
 from likes import create_dismissed_table, create_likes_table
 
-VISITORS_FROM = 900_000  # user ids from here up are website visitors, not MovieLens users
+COOKIE = "__Host-guest"  # browsers only accept this name for a secure cookie of this one site
+# The addresses of the website. Other sites may not change anything for a guest
+SITES = os.environ.get("SITE_URLS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
 ROW_SIZE = 12  # movies in a home page row
 MIN_ROW = 5  # shorter rows are left out
 DB = os.environ.get("DATABASE_URL", "dbname=video_recommender")
@@ -53,20 +66,12 @@ async def lifespan(app):
     with pool.connection() as conn:
         create_likes_table(conn)
         create_dismissed_table(conn)
+        create_guests_table(conn)
     yield
     pool.close()
 
 
 app = FastAPI(title="Video Recommendation API", lifespan=lifespan)
-
-# Lets the Next.js site on port 3000 call this API from the browser
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
-    allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["*"],
-)
-
 
 def query(sql, params=()):
     with pool.connection() as conn:
@@ -94,13 +99,26 @@ def get_popular(limit, hide=(), genre=None):
     return [tidy(r) for r in rows]
 
 
+def get_top_rated(limit, hide=()):
+    """The best weighted average, so a few high ratings are not enough to be on top."""
+    rows = query(
+        """SELECT m.movie_id, m.title, m.genres, m.tmdb_id
+           FROM popular_movies p JOIN movies m USING (movie_id)
+           WHERE p.movie_id <> ALL(%s) ORDER BY p.avg_rating DESC, p.rank LIMIT %s""",
+        (list(hide), limit),
+    )
+    return [tidy(r) for r in rows]
+
+
 def get_live(user_id):
-    """Fresh recommendations from Redis. Empty if there are none."""
+    """Fresh recommendations from Redis, or None if Spark has not made a list."""
     try:
         saved = store.get(f"recs:user:{user_id}")
     except redis.RedisError:
         return []  # Redis is down, so use PostgreSQL instead
-    live = json.loads(saved) if saved else []
+    if saved is None:
+        return None
+    live = json.loads(saved)
     ids = [m["movie_id"] for m in live]
     reasons = [m["because"] for m in live if m["because"]]
     rows = query(
@@ -134,95 +152,150 @@ def movie_ids(table, user_id, order="movie_id"):
     return [r["movie_id"] for r in query(sql, (user_id,))]
 
 
-class Like(BaseModel):
-    user_id: int = Field(ge=1, le=2_000_000_000)
-    movie_id: int = Field(ge=1, le=2_000_000_000)
-
-
-@app.post("/likes", status_code=202)
-def like(body: Like):
-    """Send a like to Kafka. Spark picks it up and updates the recommendations."""
-    if not query("SELECT 1 FROM movies WHERE movie_id = %s", (body.movie_id,)):
-        raise HTTPException(404, "Movie not found")
-    event = {**body.model_dump(), "type": "like", "ts": int(time.time() * 1000)}
+def send(event_type, guest, movie_id=None):
+    """Put an event in the queue for Kafka. Returns a list that will hold the outcome."""
+    event = {"user_id": guest, "type": event_type, "ts": int(time.time() * 1000)}
+    if movie_id:
+        event["movie_id"] = movie_id
     outcome = []
     try:
         producer.produce(
             "events",
-            key=str(body.user_id),
+            key=str(guest),
             value=json.dumps(event),
             on_delivery=lambda error, _: outcome.append(error),
         )
-        producer.flush(6)
     except (KafkaException, BufferError) as e:
-        outcome = [e]
+        outcome.append(e)
+    return outcome
+
+
+def ask_for_list(guest):
+    """The guest's list has expired, so Spark makes a new one. Asks at most twice a minute."""
+    try:
+        if store.set(f"refresh:{guest}", 1, nx=True, ex=30):
+            send("refresh", guest)
+            producer.poll(0)
+        return True
+    except redis.RedisError:
+        return False
+
+
+def check_site(request: Request, response: Response):
+    """Another website can make a browser send the cookie, but it can't fake the Origin."""
+    if request.method != "GET" and request.headers.get("origin") not in SITES:
+        raise HTTPException(403, "This request did not come from the website")
+    response.headers["Cache-Control"] = "no-store"
+
+
+def set_cookie(response, code):
+    response.set_cookie(
+        COOKIE, code, max_age=KEEP_DAYS * 24 * 3600, secure=True, httponly=True, samesite="lax"
+    )
+
+
+def current_guest(response: Response, code: Annotated[str | None, Cookie(alias=COOKIE)] = None):
+    """The guest that the cookie belongs to, or None. A wrong code counts as no guest."""
+    if not code:
+        return None
+    with pool.connection() as conn:
+        guest, new_visit = find_guest(conn, code)
+    if new_visit:
+        set_cookie(response, code)  # so that the 90 days start again
+    return guest
+
+
+Guest = Annotated[int | None, Depends(current_guest)]
+MovieId = Annotated[int, PathParam(ge=1, le=2_000_000_000)]
+me = APIRouter(prefix="/me", dependencies=[Depends(check_site)])
+
+
+class Like(BaseModel):
+    movie_id: int = Field(ge=1, le=2_000_000_000)
+
+
+def check_movie(movie_id):
+    if not query("SELECT 1 FROM movies WHERE movie_id = %s", (movie_id,)):
+        raise HTTPException(404, "Movie not found")
+
+
+@me.post("/likes", status_code=202)
+def like(body: Like, response: Response, guest: Guest):
+    """Send a like to Kafka. Spark picks it up and updates the recommendations."""
+    check_movie(body.movie_id)
+    code = None
+    if guest is None:  # Spark only accepts likes from guests that exist
+        with pool.connection() as conn:
+            guest, code = create_guest(conn)
+    outcome = send("like", guest, body.movie_id)
+    producer.flush(6)
     if not outcome or outcome[0] is not None:
+        if code:
+            with pool.connection() as conn:
+                delete_guests(conn, [guest])
         raise HTTPException(503, "Kafka is not running")
     with pool.connection() as conn:  # liking a movie cancels "Not interested"
         conn.execute(
-            "DELETE FROM dismissed WHERE user_id = %s AND movie_id = %s",
-            (body.user_id, body.movie_id),
+            "DELETE FROM dismissed WHERE user_id = %s AND movie_id = %s", (guest, body.movie_id)
         )
+    if code:
+        set_cookie(response, code)
     return {"status": "sent"}
 
 
-UserId = Annotated[int, PathParam(ge=1, le=2_000_000_000)]
-MovieId = Annotated[int, PathParam(ge=1, le=2_000_000_000)]
-
-
-@app.put("/users/{user_id}/dismissed/{movie_id}", status_code=204)
-def dismiss(user_id: UserId, movie_id: MovieId):
+@me.put("/dismissed/{movie_id}", status_code=204)
+def dismiss(movie_id: MovieId, response: Response, guest: Guest):
     """Not interested. Only hides the movie, so it does not need Kafka or Spark."""
-    if not query("SELECT 1 FROM movies WHERE movie_id = %s", (movie_id,)):
-        raise HTTPException(404, "Movie not found")
-    if query("SELECT 1 FROM likes WHERE user_id = %s AND movie_id = %s", (user_id, movie_id)):
-        raise HTTPException(409, "The user likes this movie")
+    check_movie(movie_id)
+    if guest and query(
+        "SELECT 1 FROM likes WHERE user_id = %s AND movie_id = %s", (guest, movie_id)
+    ):
+        raise HTTPException(409, "The guest likes this movie")
+    code = None
     with pool.connection() as conn:
+        if guest is None:
+            guest, code = create_guest(conn)
+        elif not lock_guests(conn, [guest]):
+            raise HTTPException(409, "The guest was just deleted")
         conn.execute(
             "INSERT INTO dismissed (user_id, movie_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-            (user_id, movie_id),
+            (guest, movie_id),
         )
+    if code:
+        set_cookie(response, code)
 
 
-@app.delete("/users/{user_id}/dismissed/{movie_id}", status_code=204)
-def undo_dismiss(user_id: UserId, movie_id: MovieId):
+@me.delete("/dismissed/{movie_id}", status_code=204)
+def undo_dismiss(movie_id: MovieId, guest: Guest):
     with pool.connection() as conn:
         conn.execute(
-            "DELETE FROM dismissed WHERE user_id = %s AND movie_id = %s", (user_id, movie_id)
+            "DELETE FROM dismissed WHERE user_id = %s AND movie_id = %s", (guest, movie_id)
         )
 
 
-@app.delete("/users/{user_id}/choices", status_code=204)
-def reset_choices(user_id: UserId):
-    """Forget what a user liked and dismissed, so the demo can start again."""
-    try:
-        store.delete(f"recs:user:{user_id}")
-    except redis.RedisError:
-        raise HTTPException(503, "Redis is not running")
-    with pool.connection() as conn:
-        conn.execute("DELETE FROM likes WHERE user_id = %s", (user_id,))
-        conn.execute("DELETE FROM dismissed WHERE user_id = %s", (user_id,))
-        if user_id >= VISITORS_FROM:  # a visitor without likes is a new user again
-            conn.execute("DELETE FROM recommendations WHERE user_id = %s", (user_id,))
-            conn.execute("DELETE FROM rated_movies WHERE user_id = %s", (user_id,))
+@me.delete("", status_code=204)
+def delete_my_data(response: Response, guest: Guest):
+    """Forget the guest and all their choices. The next like starts a new guest."""
+    if guest is not None:
+        try:
+            with pool.connection() as conn:
+                delete_guests(conn, [guest])
+                # Before the commit, so either everything is deleted or nothing is
+                store.delete(f"recs:user:{guest}", f"refresh:{guest}")
+        except redis.RedisError:
+            raise HTTPException(503, "Redis is not running")
+    response.delete_cookie(COOKIE, secure=True, httponly=True, samesite="lax")
 
 
-@app.get("/users")
-def users(limit: int = Query(20, ge=1, le=100)):
-    """Some user ids to choose from in the demo."""
-    rows = query(
-        "SELECT DISTINCT user_id FROM recommendations ORDER BY user_id LIMIT %s", (limit,)
-    )
-    return [r["user_id"] for r in rows]
-
-
-@app.get("/users/{user_id}/recommendations")
-def recommendations(user_id: int, limit: int = Query(10, ge=1, le=50)):
-    """Live results first, then the saved ones, then popular movies, until the list is full."""
+def get_recommendations(guest, limit=10):
+    """
+    Guests with likes get the live list first, then the saved one, then popular movies,
+    until the list is full. Everybody else gets the top rated movies.
+    """
     # Read the likes first. The stream saves a like only after its new list is in Redis.
-    liked = movie_ids("likes", user_id, "liked_at DESC")
-    dismissed = movie_ids("dismissed", user_id)
-    hide = {*liked, *dismissed, *movie_ids("rated_movies", user_id)}
+    liked = movie_ids("likes", guest, "liked_at DESC")
+    dismissed = movie_ids("dismissed", guest)
+    hide = {*liked, *dismissed, *movie_ids("rated_movies", guest)}
     movies, sources = [], []
 
     def fill(source, candidates):
@@ -232,25 +305,37 @@ def recommendations(user_id: int, limit: int = Query(10, ge=1, le=50)):
                 movies.append({**movie, "rank": len(movies) + 1})
                 sources.append(source)
 
-    fill("live", get_live(user_id))
-    if len(movies) < limit:
-        fill("als", get_saved(user_id))
-    if len(movies) < limit:
-        fill("popular", get_popular(limit, hide))
+    refreshing = False
+    if liked:
+        live = get_live(guest)
+        fill("live", live or [])
+        if len(movies) < limit:
+            saved = get_saved(guest)
+            refreshing = live is None and not saved and ask_for_list(guest)
+            fill("als", saved)
+        if len(movies) < limit:
+            fill("popular", get_popular(limit, hide))
+    else:
+        fill("top_rated", get_top_rated(limit, hide))
     return {
-        "user_id": user_id,
         "source": sources[0] if sources else "popular",
         "movies": movies,
         "liked": liked,
         "dismissed": dismissed,
+        "refreshing": refreshing,  # Spark is making a new list
     }
 
 
-@app.get("/users/{user_id}/rows")
-def home_rows(user_id: int):
+@me.get("/recommendations")
+def recommendations(guest: Guest, limit: int = Query(10, ge=1, le=50)):
+    return {"guest": guest is not None, **get_recommendations(guest, limit)}
+
+
+@me.get("/rows")
+def home_rows(guest: Guest):
     """The rows under the top picks. No movie is repeated, rated, liked or dismissed."""
-    picks = recommendations(user_id, limit=10)
-    hide = {*movie_ids("rated_movies", user_id), *picks["liked"], *picks["dismissed"]}
+    picks = get_recommendations(guest)
+    hide = {*movie_ids("rated_movies", guest), *picks["liked"], *picks["dismissed"]}
     hide |= {m["movie_id"] for m in picks["movies"]}
     rows = []
 
@@ -309,3 +394,6 @@ def similar(movie_id: int, limit: int = Query(10, ge=1, le=20)):
         (movie_id, limit),
     )
     return {"movie": tidy(movie[0]), "similar": [tidy(r) for r in rows]}
+
+
+app.include_router(me)

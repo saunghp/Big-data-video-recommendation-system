@@ -38,9 +38,11 @@ function Hero({ movie }: { movie: Movie }) {
   const overview = useOverview(movie);
   const reason = movie.because
     ? `Because you liked ${shortTitle(movie.because)}`
-    : source === "popular"
-      ? "The most rated movie"
-      : "Your top match, based on people with similar taste";
+    : source === "top_rated"
+      ? "Top rated by MovieLens users"
+      : source === "popular"
+        ? "Popular with everyone"
+        : "Your top match, based on people with similar taste";
   return (
     <Banner
       movie={movie}
@@ -101,7 +103,7 @@ function SearchResults() {
   return (
     <>
       <Button startIcon={<ArrowBack />} color="inherit" onClick={() => search("")} sx={{ mb: 2, ml: -1 }}>
-        Back to your picks
+        Back to home
       </Button>
       <Typography variant="h2" component="h1" sx={{ mb: 4, overflowWrap: "break-word" }}>
         Results for “{query}”
@@ -122,7 +124,7 @@ function SearchResults() {
 }
 
 function HomeView() {
-  const { recs, recsStatus, rows, pending, dismissed, resetChoices } = useStore();
+  const { recs, recsStatus, rows, pending, dismissed, deleteData } = useStore();
   if (recsStatus === "failed") return <ApiDown />;
   if (!recs) {
     return (
@@ -138,11 +140,11 @@ function HomeView() {
     <>
       {top && <Hero movie={top} />}
       <MovieRow
-        title={recs.source === "popular" ? "Popular with everyone" : "Top picks"}
+        title={recs.source === "top_rated" ? "Top rated" : recs.source === "popular" ? "Popular with everyone" : "Top picks"}
         movies={rest}
         action={
           (recs.liked.length > 0 || dismissed.length > 0) && (
-            <Button color="inherit" onClick={resetChoices} disabled={pending.length > 0}>
+            <Button color="inherit" onClick={deleteData} disabled={pending.length > 0}>
               Reset choices
             </Button>
           )

@@ -6,11 +6,14 @@ Start Kafka and Redis with "docker compose up -d" first, then:
     python step5_stream.py
 
 For every "like" that arrives from Kafka:
-    1. Save it to PostgreSQL, so the daily retrain can learn from it
+    1. Save it to PostgreSQL, unless the guest has been deleted
     2. Score movies similar to the user's recent likes, and add their ALS scores
     3. Remove movies the user has already rated or liked
     4. Save the new list to Redis, where the API reads it. The website shows 10,
        and the rest take the place of movies that the user dismisses
+
+A "refresh" event does the same without a new like. It is sent when a guest has likes
+but no list, and after a retrain.
 """
 
 import argparse
@@ -22,10 +25,12 @@ from pathlib import Path
 import psycopg
 import pyspark
 import redis
+from confluent_kafka import TopicCollection
 from confluent_kafka.admin import AdminClient, NewTopic
 from pyspark.sql import SparkSession, Window
 from pyspark.sql import functions as F
 
+from guests import create_guests_table, lock_guests
 from likes import create_likes_table
 
 KAFKA = os.environ.get("KAFKA_SERVERS", "localhost:9092")
@@ -49,12 +54,14 @@ def parse_args():
 
 
 def create_topic():
+    """Returns the topic's id, which changes if the topic is ever made again."""
     admin = AdminClient({"bootstrap.servers": KAFKA, "log_level": 0})
     for attempt in range(6):  # Kafka needs a little while to start
         try:
             if TOPIC not in admin.list_topics(timeout=10).topics:
                 admin.create_topics([NewTopic(TOPIC, 3, 1)])[TOPIC].result(timeout=10)
-            return
+            topics = admin.describe_topics(TopicCollection([TOPIC]), request_timeout=10)
+            return topics[TOPIC].result(timeout=10).topic_id
         except Exception as e:
             error = e
             print("Waiting for Kafka...", flush=True)
@@ -62,23 +69,33 @@ def create_topic():
     raise SystemExit(f"Cannot reach Kafka: {error}\nTry: docker compose up -d")
 
 
+def checkpoint_folder(out, topic_id):
+    """
+    Where Spark remembers which messages it has read. A new topic counts from 0 again,
+    so with the old topic's numbers Spark would skip likes. Each topic gets its own folder.
+    """
+    name = str(topic_id).replace("/", "_")  # an id can contain a slash
+    return str(Path(out) / "checkpoints" / f"{TOPIC}-{name}")
+
+
 def read_events(spark):
     return (
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", KAFKA)
         .option("subscribe", TOPIC)
-        .option("startingOffsets", "latest")
+        .option("startingOffsets", "earliest")  # for a new topic. After that, the checkpoint
         .option("maxOffsetsPerTrigger", 5000)
         .option("failOnDataLoss", "false")
         .load()
     )
 
 
-def parse_likes(events):
+def parse_events(events):
     return (
         events.select(F.from_json(F.col("value").cast("string"), EVENT_SCHEMA).alias("e"))
         .select("e.*")
-        .filter("type = 'like' AND user_id IS NOT NULL AND movie_id IS NOT NULL AND ts IS NOT NULL")
+        .filter("user_id IS NOT NULL AND ts IS NOT NULL")
+        .filter("type = 'refresh' OR (type = 'like' AND movie_id IS NOT NULL)")
     )
 
 
@@ -157,31 +174,35 @@ def make_batch_handler(spark, store, args):
             current.update(folder=folder, tables=load_tables(spark, folder, args.db))
             print("Loaded the newly trained model", flush=True)
 
-        users = sorted({e["user_id"] for e in events})
         with psycopg.connect(args.db) as conn:
+            # Deleting a guest waits until this is saved, and then removes it too
+            guests = lock_guests(conn, {e["user_id"] for e in events})
+            likes = [e for e in events if e["type"] == "like" and e["user_id"] in guests]
             # Saving the same like twice changes nothing, so a retry is safe
             conn.cursor().executemany(
                 """INSERT INTO likes VALUES (%s, %s, to_timestamp(%s / 1000.0))
                    ON CONFLICT (user_id, movie_id) DO UPDATE SET liked_at = excluded.liked_at""",
-                [(e["user_id"], e["movie_id"], e["ts"]) for e in events],
+                [(e["user_id"], e["movie_id"], e["ts"]) for e in likes],
             )
-            liked = {user: [] for user in users}
+            liked = {}
             for user, movie in conn.execute(
                 "SELECT user_id, movie_id FROM likes WHERE user_id = ANY(%s) ORDER BY liked_at DESC",
-                (users,),
+                (guests,),
             ):
-                liked[user].append(movie)
+                liked.setdefault(user, []).append(movie)
+            if not liked:
+                return
             weighted = [
                 (user, movie, DECAY**i if i < RECENT_LIKES else 0.0)
-                for user in users
+                for user in liked
                 for i, movie in enumerate(liked[user])
             ]
 
-            movies = {user: [] for user in users}
+            movies = {user: [] for user in liked}
             for r in rerank(spark, weighted, *current["tables"], args.k):
                 movies[r["userId"]].append({"movie_id": r["movieId"], "because": r["because"]})
             pipe = store.pipeline()
-            for user in users:
+            for user in liked:
                 pipe.set(f"recs:user:{user}", json.dumps(movies[user]), ex=KEEP_SECONDS)
             pipe.execute()
             # The likes are committed here, after Redis has the new list. The website
@@ -189,8 +210,8 @@ def make_batch_handler(spark, store, args):
 
         delay = time.time() - min(e["ts"] for e in events) / 1000
         print(
-            f"{len(events)} like(s) from user(s) {', '.join(map(str, users))}: "
-            f"updated in {time.time() - start:.1f}s, {delay:.1f}s after the click",
+            f"{len(likes)} like(s), {len(liked)} guest(s): "
+            f"updated in {time.time() - start:.1f}s, {delay:.1f}s after the first event",
             flush=True,
         )
 
@@ -206,7 +227,8 @@ def main():
         raise SystemExit(f"Cannot reach Redis: {e}\nTry: docker compose up -d")
     with psycopg.connect(args.db) as conn:
         create_likes_table(conn)
-    create_topic()
+        create_guests_table(conn)
+    topic_id = create_topic()
 
     # Spark downloads this Kafka connector the first time it runs
     connector = f"org.apache.spark:spark-sql-kafka-0-10_2.13:{pyspark.__version__}"
@@ -224,9 +246,9 @@ def main():
     print("Loading the batch results...", flush=True)
     handler = make_batch_handler(spark, store, args)
     stream = (
-        parse_likes(read_events(spark)).writeStream
+        parse_events(read_events(spark)).writeStream
         .foreachBatch(handler)
-        .option("checkpointLocation", str(Path(args.out) / "stream_checkpoint"))
+        .option("checkpointLocation", checkpoint_folder(args.out, topic_id))
         .start()
     )
     print("Ready. Like a movie on the website. Press Ctrl+C to stop.", flush=True)

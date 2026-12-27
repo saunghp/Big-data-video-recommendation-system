@@ -18,6 +18,11 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_HOURS: 24 # likes are in PostgreSQL within seconds
+      KAFKA_LOG_ROLL_MS: 3600000 # only finished files are deleted, so start a new one every hour
+    volumes:
+      - kafka-data:/var/lib/kafka/data
 
   redis:
     image: redis:8-alpine
@@ -28,4 +33,5 @@ services:
       - redis-data:/data
 
 volumes:
+  kafka-data:
   redis-data:

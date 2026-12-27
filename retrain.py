@@ -7,6 +7,9 @@ The offline job: retrain on everything, including new likes, and publish the res
 Steps 1 and 2 measure how good the model is, so they hold back 20% of the ratings.
 This job makes the model that the website uses, so it learns from all of them.
 
+ALS can't learn much about a guest from a few likes, so guests join the training once
+they have 20. Until then the stream makes their lists from similar movies.
+
 If a run fails, the website keeps the previous model.
 """
 
@@ -22,13 +25,16 @@ from pathlib import Path
 
 import psycopg
 import redis
+from confluent_kafka import KafkaException, Producer
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
-from likes import create_likes_table
+from guests import FIRST_GUEST, KEEP_DAYS, MIN_LIKES, create_guests_table, delete_old_guests
+from likes import create_dismissed_table, create_likes_table
 from step1_baseline import load
 from step2_als import IMPLICIT_DEFAULT, fit_als, recommend
 
+KAFKA = os.environ.get("KAFKA_SERVERS", "localhost:9092")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 LIKE_RATING = 5.0  # a like counts as a five star rating
 KEEP_RUNS = 2
@@ -47,10 +53,13 @@ def parse_args():
 
 
 def train(args, run):
+    """Returns the guests that the new model knows."""
     with psycopg.connect(args.db) as conn:
-        create_likes_table(conn)
         likes = conn.execute(
-            "SELECT user_id, movie_id, extract(epoch FROM liked_at)::bigint FROM likes"
+            """SELECT user_id, movie_id, extract(epoch FROM liked_at)::bigint FROM likes
+               WHERE user_id IN (SELECT guest_id FROM guests JOIN likes ON user_id = guest_id
+                                 GROUP BY guest_id HAVING count(*) >= %s)""",
+            (MIN_LIKES,),
         ).fetchall()
 
     spark = (
@@ -78,15 +87,16 @@ def train(args, run):
     params = (
         json.loads(metrics.read_text())["implicit_params"] if metrics.exists() else IMPLICIT_DEFAULT
     )
-    print(f"Training on {ratings.count():,} ratings, {len(likes):,} from new likes", flush=True)
+    print(f"Training on {ratings.count():,} ratings, {len(likes):,} from guests", flush=True)
     model = fit_als(ratings, params, implicit=True)
     model.save(str(run / "als_implicit"))
     users = ratings.select("userId").distinct()
     recommend(spark, model, ratings, users, args.k).write.parquet(str(run / "recommendations"))
     spark.stop()
+    return {user for user, _, _ in likes}
 
 
-def publish(args, run):
+def publish(args, run, trained):
     # Step 3 replaces the PostgreSQL tables in one transaction
     subprocess.run(
         [sys.executable, str(Path(__file__).with_name("step3_save_to_db.py")),
@@ -99,22 +109,58 @@ def publish(args, run):
     link.symlink_to(run.resolve())
     link.replace(Path(args.out) / "production")
 
-    # The new model already knows these likes, so drop the old live lists
+    with psycopg.connect(args.db) as conn:
+        # Forget guests who were deleted while the model was training
+        for table in ("recommendations", "rated_movies"):
+            conn.execute(
+                f"""DELETE FROM {table} WHERE user_id >= %s
+                    AND user_id NOT IN (SELECT guest_id FROM guests)""",
+                (FIRST_GUEST,),
+            )
+        # Lists last 7 days, so guests who were away longer get a new one when they return
+        untrained = {
+            guest
+            for guest, in conn.execute(
+                """SELECT guest_id FROM guests WHERE last_visit > now() - interval '7 days'
+                   AND EXISTS (SELECT 1 FROM likes WHERE user_id = guest_id)"""
+            )
+        } - trained
+
+    # The new model already knows the trained guests' likes, so drop their live lists
     try:
-        store = redis.from_url(REDIS_URL, socket_connect_timeout=2)
+        store = redis.from_url(REDIS_URL, socket_connect_timeout=2, decode_responses=True)
         for key in store.scan_iter("recs:user:*"):
-            store.delete(key)
+            if int(key.rsplit(":", 1)[1]) not in untrained:
+                store.delete(key)
     except redis.RedisError as e:
         print(f"Redis was not cleared: {e}")
 
+    # The others keep theirs until the stream has made a new one with the new model
+    try:
+        producer = Producer({"bootstrap.servers": KAFKA, "log_level": 0})
+        for guest in untrained:
+            event = {"user_id": guest, "type": "refresh", "ts": int(time.time() * 1000)}
+            producer.produce("events", key=str(guest), value=json.dumps(event))
+            producer.poll(0)
+        if producer.flush(10):
+            print("Kafka is not running, so some guests keep their old lists")
+    except (KafkaException, BufferError) as e:
+        print(f"Some guests keep their old lists: {e}")
+
 
 def run_once(args):
+    with psycopg.connect(args.db) as conn:
+        create_likes_table(conn)
+        create_dismissed_table(conn)
+        create_guests_table(conn)
+        if deleted := delete_old_guests(conn):
+            print(f"Deleted {deleted} guest(s) after {KEEP_DAYS} days without a visit", flush=True)
     runs = Path(args.out) / "runs"
     run = runs / datetime.now().strftime("%Y%m%d-%H%M%S")
     run.mkdir(parents=True)
     try:
-        train(args, run)
-        publish(args, run)
+        trained = train(args, run)
+        publish(args, run, trained)
     except BaseException:
         shutil.rmtree(run, ignore_errors=True)
         raise

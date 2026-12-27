@@ -8,7 +8,6 @@ import Button from "@mui/material/Button";
 import Container from "@mui/material/Container";
 import InputAdornment from "@mui/material/InputAdornment";
 import LinearProgress from "@mui/material/LinearProgress";
-import MenuItem from "@mui/material/MenuItem";
 import Snackbar from "@mui/material/Snackbar";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
@@ -17,11 +16,11 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { NEW_USER, useStore } from "./store";
+import { useStore } from "./store";
 import { shortTitle } from "./title";
 
 function Header() {
-  const { users, userId, setUser, search, query } = useStore();
+  const { search, query } = useStore();
   const [text, setText] = useState("");
   const router = useRouter();
   const showHome = useCallback(() => {
@@ -96,26 +95,6 @@ function Header() {
               },
             }}
           />
-          <TextField
-            select
-            size="small"
-            value={userId}
-            onChange={(e) => {
-              if (query || text) setText("");
-              setUser(Number(e.target.value));
-            }}
-            sx={{ width: 130 }}
-            slotProps={{
-              select: { SelectDisplayProps: { "aria-label": "Watching as" }, MenuProps: { sx: { maxHeight: 420 } } },
-            }}
-          >
-            <MenuItem value={NEW_USER}>New user</MenuItem>
-            {users.map((id) => (
-              <MenuItem key={id} value={id}>
-                User {id}
-              </MenuItem>
-            ))}
-          </TextField>
         </Stack>
       </Container>
     </AppBar>
@@ -139,6 +118,9 @@ function Credit() {
         <Typography variant="body2" color="text.secondary">
           This product uses the TMDB API but is not endorsed or certified by TMDB.
         </Typography>
+        <Typography component={Link} href="/privacy" variant="body2" sx={{ ml: "auto", color: "text.secondary", "&:hover": { color: "text.primary" } }}>
+          Privacy
+        </Typography>
       </Stack>
     </Container>
   );
@@ -147,7 +129,7 @@ function Credit() {
 /** What every page shares: the header, the footer and messages. */
 export default function Shell({ children }: { children: React.ReactNode }) {
   const start = useStore((s) => s.start);
-  const updating = useStore((s) => s.pending.length > 0);
+  const updating = useStore((s) => s.pending.length > 0 || !!s.recs?.refreshing);
   const message = useStore((s) => s.message);
   const clearMessage = useStore((s) => s.clearMessage);
   const undo = useStore((s) => s.undo);

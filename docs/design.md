@@ -7,7 +7,7 @@ The system has an offline path for accuracy, a real-time path for speed, and a s
 | Layer | Technology | Why |
 |---|---|---|
 | Batch processing | Spark (PySpark, MLlib) | ALS is built in and scales to larger datasets |
-| Event queue | Kafka | Keeps likes safe if the stream stops, and separates the website from Spark |
+| Event queue | Kafka | Keeps likes safe for a day if the stream stops, and separates the website from Spark |
 | Stream processing | Spark Structured Streaming | Uses the same engine and data as the batch job |
 | Fast store | Redis | Holds each user's current live list |
 | Permanent store | PostgreSQL | Holds batch results, movies and likes |
@@ -26,12 +26,13 @@ sequenceDiagram
   participant S as Spark stream
   participant P as PostgreSQL
   participant R as Redis
-  W->>A: POST /likes
+  W->>A: POST /me/likes with the cookie
+  A->>P: find or create the guest
   A->>K: like event
   A-->>W: 202 sent
   K->>S: micro-batch
-  S->>P: save the like (not committed yet)
-  S->>S: re-rank this user
+  S->>P: check that the guest exists, save the like (not committed yet)
+  S->>S: re-rank this guest
   S->>R: new list (up to 50)
   S->>P: commit
   loop every second until the like shows up
@@ -44,13 +45,38 @@ sequenceDiagram
 
 The like is committed only after the new list is in Redis. The website stops waiting when it sees the like, so it never shows the old list as if it were new. Processing the same event twice gives the same result, so a retry after a crash is safe.
 
+### Guests
+
+There is no login. The first like or dismissal creates a guest, so people who only look around leave nothing behind.
+
+| Question | Answer |
+|---|---|
+| Who is this? | A random 256-bit code in a cookie. PostgreSQL has only its SHA-256 hash |
+| Can page scripts read the code? | No. The cookie is `Secure`, `HttpOnly` and `SameSite=Lax` |
+| Can a visitor ask for someone else's data? | No. Addresses start with `/me`, and the API ignores any user id |
+| Can another website change a guest's data? | No. The API refuses changes whose `Origin` is not on the `SITE_URLS` list |
+| Can an id clash with MovieLens? | No. Guests start at 1,000,000,000, and no id is used twice. The 32M dataset has about 200,000 users |
+
+The browser only talks to Next.js, which forwards `/backend/...` to FastAPI at `API_URL`. The website sends changes one at a time, so two quick clicks can't create two guests.
+
+**Deleting.** "Reset choices" on the home page removes the guest, likes, dismissals and lists in one transaction. The stream locks the guest while it saves a like, and drops likes from guests that no longer exist, so a like that is still in Kafka can't bring data back. The retrain job also deletes guests who have not visited for 90 days, before it trains.
+
+Two copies last longer: Kafka keeps messages for about a day, and the files of the last two training runs include guests with 20 or more likes.
+
+### Spark's place in Kafka
+
+Spark remembers which message it read last. If the Kafka topic is ever made again, its messages count from 0, and Spark would skip likes because it remembers a higher number. Each topic has its own id, so the stream keeps a separate checkpoint folder for each, and reads a new topic from the start. Kafka's data is in a Docker volume, so recreating the container keeps the topic.
+
 ### The daily retrain
 
-1. `retrain.py` reads all ratings, plus the likes from PostgreSQL. A like counts as five stars.
+1. `retrain.py` deletes old guests, then reads all ratings, plus the likes of guests who have 20 or more. A like counts as five stars.
 2. It trains implicit ALS with the settings chosen in step 2.
 3. `step3_save_to_db.py` replaces the PostgreSQL results in one transaction.
 4. The `output/production` link moves to the new run. The stream loads the new model before it handles the next like.
-5. The live lists in Redis are cleared, because the new model already includes those likes.
+5. The live lists of those guests are cleared, because the new model already includes their likes.
+6. For guests with fewer than 20 likes who visited in the last 7 days, it sends a `refresh` event, and the stream makes their lists again with the new model.
+
+ALS can't learn much from a few likes, and every MovieLens user has at least 20 ratings, so guests need 20 as well. Until then, their lists come from movies similar to their likes.
 
 If any step before the link moves fails, the live lists stay as they were. The last two runs are kept.
 
@@ -58,11 +84,13 @@ If any step before the link moves fails, the live lists stay as they were. The l
 
 | Order | Source | When |
 |---|---|---|
-| 1 | Redis (`live`) | The user liked something since the last retrain |
-| 2 | PostgreSQL (`als`) | The user was in the last training run |
-| 3 | PostgreSQL (`popular`) | New user, no history |
+| 1 | Redis (`live`) | The guest liked something since the last retrain, or has fewer than 20 likes |
+| 2 | PostgreSQL (`als`) | The guest was in the last training run |
+| 3 | PostgreSQL (`popular`) | The lists above are too short |
 
-The website shows 10 movies. Redis and PostgreSQL keep up to 50 per user, so there is something to show when movies are hidden. If one source runs out, the next one fills the gap. Movies that the user has liked, rated or dismissed are skipped, and none is repeated.
+Visitors without likes get the top rated movies (`top_rated`) instead. These use a weighted average, so a few high ratings are not enough. If a guest comes back after the live list has expired, the API sends a `refresh` event and the website waits for the new list.
+
+The website shows 10 movies. Redis and PostgreSQL keep up to 50 per guest, so there is something to show when movies are hidden. If one source runs out, the next one fills the gap. Movies that the guest has liked or dismissed are skipped, and none is repeated.
 
 ### Not interested
 
@@ -74,15 +102,15 @@ Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie o
 
 ### Home page rows
 
-`GET /users/{id}/rows` returns the rows under the top picks, in this order:
+`GET /me/rows` returns the rows under the top picks, in this order:
 
 | Row | Movies |
 |---|---|
 | Because you liked ... | Similar movies, one row for each of the two newest likes |
-| Popular with everyone | The most rated movies. Left out for new users, whose top picks are already these |
+| Popular with everyone | The most rated movies. Left out when the top picks are already these |
 | Popular in a genre | The most rated movies in the two genres that appear most in the top picks |
 
-- No movie appears twice, and movies that the user has rated, liked or dismissed are hidden.
+- No movie appears twice, and movies that the guest has liked or dismissed are hidden.
 - Rows hold up to 12 movies. Rows with fewer than 5 are left out.
 - The rows are a separate request, because the website checks the recommendations every second after a like. It loads the rows again only when the recommendations or likes change.
 
@@ -97,7 +125,6 @@ Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie o
 
 - Only the Next.js server calls the TMDB API, so the key never reaches the browser. Answers are cached for weeks, and errors are not cached.
 - Nothing is loaded from YouTube until the visitor presses Play.
-- The browser remembers the chosen user, so a like after a refresh is saved to the right person.
 
 ## Recommendation algorithm
 
@@ -195,11 +222,18 @@ erDiagram
     int movie_id PK
     timestamptz dismissed_at
   }
+  guests {
+    int guest_id PK
+    bytea code_hash
+    timestamptz last_visit
+  }
+  guests ||..o{ likes : "gives"
+  guests ||..o{ dismissed : "gives"
 ```
 
-The first five tables are rebuilt by every retrain. `likes` and `dismissed` are permanent, so they have no foreign key to `movies`, which would block the rebuild.
+The first five tables are rebuilt by every retrain. `likes`, `dismissed` and `guests` are kept until the guest is deleted. The first two have no foreign key to `movies`, which would block the rebuild.
 
-Redis has one key per user, `recs:user:<id>`, with up to 50 live recommendations as JSON. It expires after 7 days.
+Redis has one key per guest, `recs:user:<id>`, with up to 50 live recommendations as JSON. It expires after 7 days.
 
 ## Limitations
 
@@ -207,4 +241,5 @@ Redis has one key per user, `recs:user:<id>`, with up to 50 live recommendations
 - **Ratings, not views:** MovieLens has star ratings, while a real video service would mostly have watch history.
 - **Dismissals only hide:** they do not push similar movies down. That would need its own evaluation.
 - **Single machine:** Spark and Kafka each run on one node here. Both are designed to run on clusters.
-- **No sign-in:** the website lets anyone pick a user, which suits a demo only.
+- **One browser per guest:** clearing cookies or changing device starts a new guest.
+- **Before going public:** it needs HTTPS and a limit on how fast guests can be created.
