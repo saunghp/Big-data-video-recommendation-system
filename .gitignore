@@ -1,0 +1,16 @@
+# MovieLens data may not be redistributed
+data/
+
+# Generated
+output/
+logs/
+__pycache__/
+.venv/
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+
+# Secrets
+.env
+.env.*
