@@ -1,3 +1,5 @@
+import Image, { type ImageLoaderProps } from "next/image";
+import { useState } from "react";
 import type { Movie } from "./store";
 
 // Two colours per genre: background and shape
@@ -18,8 +20,44 @@ const COLOURS: Record<string, [string, string]> = {
   Thriller: ["#26424f", "#5b94a8"],
 };
 
+/** Picks the smallest TMDB image that is wide enough. */
+function artworkUrl({ src, width }: ImageLoaderProps) {
+  return `${src}?w=${width <= 300 ? 300 : width <= 780 ? 780 : 1280}`;
+}
+
+type Props = {
+  movie: Movie;
+  sizes: string; // how wide the image is on screen, so the browser can choose a file
+  eager?: boolean; // load right away, for the image at the top of the page
+};
+
+/** The movie's photo from TMDB, on top of drawn artwork that shows until it loads or if there is none. */
+export default function Poster({ movie, sizes, eager = false }: Props) {
+  const [photo, setPhoto] = useState<"loading" | "ready" | "failed">("loading");
+
+  return (
+    <>
+      <Artwork movie={movie} />
+      {movie.tmdb_id && photo !== "failed" && (
+        <Image
+          loader={artworkUrl}
+          src={`/api/artwork/${movie.tmdb_id}`}
+          alt=""
+          fill
+          sizes={sizes}
+          loading={eager ? "eager" : "lazy"}
+          fetchPriority={eager ? "high" : "auto"}
+          onLoad={() => setPhoto("ready")}
+          onError={() => setPhoto("failed")}
+          style={{ objectFit: "cover", opacity: photo === "ready" ? 1 : 0 }}
+        />
+      )}
+    </>
+  );
+}
+
 /** Abstract artwork drawn from the movie's id and genre, so it never changes. */
-export default function Poster({ movie }: { movie: Movie }) {
+function Artwork({ movie }: { movie: Movie }) {
   const [back, shape] = COLOURS[movie.genres[0]] ?? ["#4a3a42", "#927782"];
   const seed = (movie.movie_id * 2654435761) % 4294967296;
   const x = 170 + (seed % 110);

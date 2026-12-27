@@ -49,8 +49,9 @@ sudo apt install openjdk-17-jdk python3-venv nodejs npm postgresql
 
 1. Download `ml-latest-small.zip` from [GroupLens](https://grouplens.org/datasets/movielens/latest/) and unzip it into `data/`, so that `data/ml-latest-small/ratings.csv` exists.
 2. Set up once: `bash setup.sh`
-3. Start everything: `bash start.sh`
-4. Open http://localhost:3000
+3. Optional, for movie images: get a free [TMDB](https://www.themoviedb.org/settings/api) API key (v3) and put `TMDB_API_KEY=your_key` in `website/.env.local`. Without it, the website draws its own artwork.
+4. Start everything: `bash start.sh`
+5. Open http://localhost:3000
 
 Logs are in `logs/`. Press Ctrl+C to stop.
 
@@ -72,3 +73,5 @@ Logs are in `logs/`. Press Ctrl+C to stop.
 MovieLens is not included, because its licence does not allow redistribution without permission.
 
 F. Maxwell Harper and Joseph A. Konstan. 2015. The MovieLens Datasets: History and Context. ACM Transactions on Interactive Intelligent Systems 5, 4: 19:1-19:19. https://doi.org/10.1145/2827872
+
+Movie images come from [TMDB](https://www.themoviedb.org). This product uses the TMDB API but is not endorsed or certified by TMDB.

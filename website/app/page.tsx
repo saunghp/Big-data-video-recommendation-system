@@ -20,11 +20,15 @@ import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
+import Image from "next/image";
 import { useEffect, useState } from "react";
 import Poster from "./poster";
 import { NEW_USER, useStore, type Movie } from "./store";
 
-const SHADE = "linear-gradient(to top, rgba(20, 8, 14, 0.88), rgba(20, 8, 14, 0) 78%)";
+// Dark enough to keep white text readable on bright photos
+const SHADE = "linear-gradient(to top, rgba(20, 8, 14, 0.9), rgba(20, 8, 14, 0.6) 50%, rgba(20, 8, 14, 0) 95%)";
+const HERO_SHADE = `linear-gradient(to right, rgba(20, 8, 14, 0.75), rgba(20, 8, 14, 0) 75%), ${SHADE}`;
+const TEXT_SHADOW = "0 1px 10px rgba(20, 8, 14, 0.7)";
 
 function useLiked(movie: Movie) {
   return useStore(
@@ -124,9 +128,9 @@ function Hero({ movie }: { movie: Movie }) {
         minHeight: { xs: 380, md: 440 },
       }}
     >
-      <Poster movie={movie} />
-      <Box sx={{ position: "absolute", inset: 0, background: SHADE }} />
-      <Box sx={{ position: "relative", p: { xs: 3, md: 5 }, width: "100%" }}>
+      <Poster movie={movie} sizes="(max-width: 1200px) 100vw, 1152px" eager />
+      <Box sx={{ position: "absolute", inset: 0, background: HERO_SHADE }} />
+      <Box sx={{ position: "relative", p: { xs: 3, md: 5 }, width: "100%", textShadow: TEXT_SHADOW }}>
         <Typography sx={{ mb: 1.5, fontWeight: 500 }}>{reason}</Typography>
         <Typography variant="h1" sx={{ maxWidth: "14ch", overflowWrap: "break-word" }}>
           {movie.title}
@@ -138,6 +142,7 @@ function Hero({ movie }: { movie: Movie }) {
           <Button
             variant="contained"
             size="large"
+            sx={{ textShadow: "none" }}
             startIcon={liked ? <Favorite /> : <FavoriteBorder />}
             disabled={liked}
             onClick={() => like(movie)}
@@ -166,18 +171,20 @@ function MovieCard({ movie }: { movie: Movie }) {
         sx={{
           position: "relative", display: "flex", width: "100%", aspectRatio: "16 / 9", overflow: "hidden",
           borderRadius: 1, alignItems: "flex-end", justifyContent: "flex-start", textAlign: "left",
-          "& svg": { transition: "transform 400ms cubic-bezier(0.2, 0.8, 0.2, 1)" },
-          "&:hover svg": { transform: "scale(1.06)" },
+          "& svg, & img": { transition: "transform 400ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 300ms" },
+          "&:hover svg, &:hover img": { transform: "scale(1.06)" },
           "&.Mui-focusVisible": { outline: "3px solid", outlineColor: "primary.main", outlineOffset: 3 },
-          "@media (prefers-reduced-motion: reduce)": { "& svg": { transition: "none" }, "&:hover svg": { transform: "none" } },
+          "@media (prefers-reduced-motion: reduce)": {
+            "& svg, & img": { transition: "none" }, "&:hover svg, &:hover img": { transform: "none" },
+          },
         }}
       >
-        <Poster movie={movie} />
+        <Poster movie={movie} sizes="(max-width: 600px) 100vw, (max-width: 900px) 50vw, 380px" />
         <Box sx={{ position: "absolute", inset: 0, background: SHADE }} />
         <Typography
           component="h3"
           sx={{
-            position: "relative", p: 2, fontSize: 21, fontWeight: 650, lineHeight: 1.15, overflowWrap: "anywhere",
+            position: "relative", p: 2, textShadow: TEXT_SHADOW, fontSize: 21, fontWeight: 650, lineHeight: 1.15, overflowWrap: "anywhere",
             display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden",
           }}
         >
@@ -311,6 +318,20 @@ function HomeView() {
   );
 }
 
+/** TMDB asks for its logo and this exact sentence. */
+function Credit() {
+  return (
+    <Container component="footer" maxWidth="lg" sx={{ pb: 5 }}>
+      <Stack direction="row" sx={{ pt: 3, gap: 2, alignItems: "center", borderTop: 1, borderColor: "divider" }}>
+        <Image src="/tmdb.svg" alt="TMDB" width={123} height={16} style={{ flexShrink: 0 }} />
+        <Typography variant="body2" color="text.secondary">
+          This product uses the TMDB API but is not endorsed or certified by TMDB.
+        </Typography>
+      </Stack>
+    </Container>
+  );
+}
+
 export default function Home() {
   const start = useStore((s) => s.start);
   const showList = useStore((s) => s.picked !== null || s.query.length >= 2);
@@ -335,6 +356,7 @@ export default function Home() {
       <Container component="main" maxWidth="lg" sx={{ py: { xs: 3, md: 4 }, pb: 10 }}>
         {showList ? <ListView /> : <HomeView />}
       </Container>
+      <Credit />
       <Snackbar open={updating} message="Updating your recommendations…" />
       <Snackbar open={!!message} autoHideDuration={8000} onClose={(_, why) => why !== "clickaway" && clearMessage()}>
         <Alert severity="error" variant="filled" onClose={clearMessage}>

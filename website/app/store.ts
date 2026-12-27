@@ -8,6 +8,7 @@ export type Movie = {
   title: string;
   year: number | null;
   genres: string[];
+  tmdb_id: number | null;
   because?: string | null;
 };
 type Recommendations = {
