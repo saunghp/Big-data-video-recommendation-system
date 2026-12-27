@@ -64,7 +64,11 @@ async function call<T>(path: string, options?: RequestInit): Promise<T> {
   return res.status === 204 ? (undefined as T) : res.json();
 }
 
+const FAST_MS = 250; // how often to look for an update, for the first 5 seconds
+const SLOW_MS = 1000; // after that
+const GIVE_UP_MS = 30_000;
 let polling = false;
+let waitingSince = 0; // the newest change
 let rowsRequest = 0;
 let recsRequest = 0;
 let likesRequest = 0;
@@ -124,13 +128,15 @@ export const useStore = create<State>((set, get) => {
     }
   }
 
-  // Spark needs a moment, so check every second until it has finished the changes or the new list
+  // Spark needs a moment, so keep checking until it has finished the changes or the new list
   async function waitForUpdate() {
     if (polling) return;
     polling = true;
+    waitingSince = Date.now();
+    const waited = () => Date.now() - waitingSince;
     const waiting = () => get().pending.length > 0 || get().recs?.refreshing;
-    for (let i = 0; i < 30 && waiting(); i++) {
-      await new Promise((done) => setTimeout(done, 1000));
+    while (waiting() && waited() < GIVE_UP_MS) {
+      await new Promise((done) => setTimeout(done, waited() < 5000 ? FAST_MS : SLOW_MS));
       await loadRecs();
     }
     polling = false;
@@ -154,6 +160,7 @@ export const useStore = create<State>((set, get) => {
       const sent = await save<{ ts: number; liked_at: number | null }>(path, options);
       const known = !change.liked && before?.liked && !before.failed ? before.likedAt : null;
       Object.assign(change, { ts: sent.ts, likedAt: known ?? sent.liked_at });
+      waitingSince = Date.now(); // check quickly again, also if an earlier change is still waiting
       waitForUpdate();
       return true;
     } catch {

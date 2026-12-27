@@ -1,6 +1,6 @@
 # Big data video recommender
 
-Movie recommendations that update within seconds of a like. Spark trains a collaborative filtering model offline, and Kafka, Spark Structured Streaming and Redis keep the results fresh in real time.
+Movie recommendations that update right after a like. Spark trains a collaborative filtering model offline and processes the stream of likes from Kafka. Python then ranks each guest's list and saves it in Redis.
 
 ## Results
 
@@ -25,9 +25,9 @@ flowchart LR
   end
   T --> PG[(PostgreSQL)]
   subgraph Real-time
-    K[[Kafka]] --> S[Spark Structured Streaming] --> R[(Redis)]
+    K[[Kafka]] --> S[Spark Structured Streaming] --> Y[Python ranking] --> R[(Redis)]
   end
-  T --> S
+  PG -- model results --> Y
   S -- likes --> PG
   PG -- likes --> T
   PG --> API[FastAPI]
@@ -37,7 +37,7 @@ flowchart LR
 ```
 
 - **Offline:** a daily job retrains on all ratings, plus the likes of guests who have 20 or more.
-- **Real-time:** each like re-ranks that guest's list, from the first like on.
+- **Real-time:** each like re-ranks that guest's list, from the first like on. Spark processes the stream, and plain Python does the ranking: one list is only a few hundred sums, so starting a Spark job for it took far longer than the sums.
 - **Guests:** there is no login. The first like or "Not interested" creates a guest, whose secret code is kept in a secure cookie. PostgreSQL only stores the code's hash.
 - **New visitors** see the top rated movies until their first like.
 - **Privacy:** no names, emails or locations. Guests can delete their data at any time, and it is deleted after 90 days without a visit.

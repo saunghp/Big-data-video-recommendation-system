@@ -8,7 +8,8 @@ The system has an offline path for accuracy, a real-time path for speed, and a s
 |---|---|---|
 | Batch processing | Spark (PySpark, MLlib) | ALS is built in and scales to larger datasets |
 | Event queue | Kafka | Keeps likes safe for a day if the stream stops, and separates the website from Spark |
-| Stream processing | Spark Structured Streaming | Uses the same engine and data as the batch job |
+| Stream processing | Spark Structured Streaming | Remembers its place in Kafka, so a restart loses no likes |
+| Ranking | Python | One guest's list is too small to be worth a Spark job |
 | Fast store | Redis | Holds each user's current live list |
 | Permanent store | PostgreSQL | Holds batch results, movies and likes |
 | API | FastAPI | Same language as the recommendation code |
@@ -32,10 +33,11 @@ sequenceDiagram
   A-->>W: 202 sent
   K->>S: micro-batch
   S->>P: check that the guest exists, save the like (not committed yet)
-  S->>S: re-rank this guest
+  S->>P: read this guest's model results
+  S->>S: re-rank this guest in Python
   S->>R: new list (up to 50)
   S->>P: commit
-  loop every second until Spark has finished it
+  loop every 0.25 seconds until Spark has finished it
     W->>A: GET recommendations
     A->>P: likes and last_event
     A->>R: live list
@@ -43,7 +45,7 @@ sequenceDiagram
   end
 ```
 
-The like and the guest's `last_event` (the time of the newest finished event) are committed only after the new list is in Redis. The website stops waiting when `last_event` reaches its own click, so it never shows the old list as if it were new. The API also keeps the time of the newest click in Redis for a minute (`sent:<id>`), so a page that is reloaded in between keeps waiting. Processing the same event twice gives the same result, so a retry after a crash is safe.
+The like and the guest's `last_event` (the time of the newest finished event) are committed only after the new list is in Redis. The website stops waiting when `last_event` reaches its own click, so it never shows the old list as if it were new. The API also keeps the time of the newest click in Redis for a minute (`sent:<id>`), so a page that is reloaded in between keeps waiting. It checks every 0.25 seconds, every second after the first 5 seconds, and gives up after 30. Processing the same event twice gives the same result, so a retry after a crash is safe.
 
 ### Removing a like
 
@@ -82,7 +84,7 @@ Spark remembers which message it read last. If the Kafka topic is ever made agai
 1. `retrain.py` deletes old guests, then reads all ratings, plus the likes of guests who have 20 or more. A like counts as five stars.
 2. It trains implicit ALS with the settings chosen in step 2.
 3. `step3_save_to_db.py` replaces the PostgreSQL results in one transaction.
-4. The `output/production` link moves to the new run. The stream loads the new model before it handles the next like.
+4. The `output/production` link moves to the new run. The stream already uses the new results, because it reads them from PostgreSQL for each like.
 5. The live lists of those guests are cleared, because the new model already includes their likes.
 6. For guests with fewer than 20 likes who visited in the last 7 days, it sends a `refresh` event, and the stream makes their lists again with the new model.
 
@@ -104,7 +106,7 @@ The website shows 10 movies. Redis and PostgreSQL keep up to 50 per guest, so th
 
 ### Not interested
 
-Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie out of every list. It does not go through Kafka, because hiding a movie needs no model. The replacement appears at once instead of after a few seconds, and Undo only deletes the row.
+Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie out of every list. It does not go through Kafka, because hiding a movie needs no model. The replacement appears at once without waiting for Spark, and Undo only deletes the row.
 
 - Search still finds dismissed movies, and their pages offer Undo.
 - Liking a dismissed movie cancels the dismissal. A liked movie can't be dismissed.
@@ -122,7 +124,7 @@ Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie o
 
 - No movie appears twice, and movies that the guest has liked or dismissed are hidden.
 - Rows hold up to 12 movies. Rows with fewer than 5 are left out.
-- The rows are a separate request, because the website checks the recommendations every second after a like. It loads the rows again only when the recommendations or likes change.
+- The rows are a separate request, because the website checks the recommendations several times a second after a like. It loads the rows again only when the recommendations or likes change.
 
 ### Movie pages
 
@@ -163,6 +165,12 @@ score(m) = ALS score(m) + sum over recent likes i of 0.85^i x similarity(like_i,
 - The ALS score counts only for the first 10 of the user's saved movies.
 - Rated and liked movies are removed, and the best 50 are kept.
 - The like that adds most to a score is shown as "Because you liked ...".
+
+**Why Python and not Spark.** Spark trains the model and processes the stream, where there is a lot of data or a place in Kafka to remember. One guest's list is the opposite: at most 20 likes with 20 similar movies each. Spark took about a second to plan and start that job, and about 5 seconds just after a restart. Python takes less than a millisecond, and gave the same lists in 240 random comparisons.
+
+Everything the ranking needs is read from PostgreSQL by guest or by movie, using the primary keys. The stream keeps no ratings in memory, so this also suits MovieLens 32M.
+
+Kafka also waits up to 500 ms for more messages before it answers. The stream sets that to 20 ms, because one like should not wait for the next.
 
 ### Evaluation
 

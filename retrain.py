@@ -103,7 +103,7 @@ def publish(args, run, trained):
          "--data", args.data, "--out", str(run), "--db", args.db, "--memory", args.memory],
         check=True,
     )
-    # Point "production" at the new run in one step. The stream notices the change.
+    # Point "production" at the new run in one step.
     link = Path(args.out) / "production.new"
     link.unlink(missing_ok=True)
     link.symlink_to(run.resolve())

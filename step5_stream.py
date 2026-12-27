@@ -15,12 +15,17 @@ For every "like" that arrives from Kafka:
 An "unlike" event removes the like, and then does the same with the likes that are left.
 A "refresh" event only makes the list again. It is sent when a guest has likes but no
 list, and after a retrain.
+
+Spark reads the events, and keeps its place in Kafka if this program stops. The ranking
+is plain Python: one guest's list is a few hundred sums, which takes less than a
+millisecond, while starting a Spark job for it takes about a second.
 """
 
 import argparse
 import json
 import os
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import psycopg
@@ -28,7 +33,7 @@ import pyspark
 import redis
 from confluent_kafka import TopicCollection
 from confluent_kafka.admin import AdminClient, NewTopic
-from pyspark.sql import SparkSession, Window
+from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
 from guests import create_guests_table, lock_guests
@@ -47,7 +52,7 @@ KEEP_SECONDS = 7 * 24 * 3600
 
 def parse_args():
     p = argparse.ArgumentParser(description="Real-time recommendations")
-    p.add_argument("--out", default="output", help="folder that the batch steps saved to")
+    p.add_argument("--out", default="output", help="folder for the place in Kafka")
     p.add_argument("--db", default="dbname=video_recommender", help="PostgreSQL connection")
     p.add_argument("--k", type=int, default=50, help="recommendations to save per user")
     p.add_argument("--memory", default="2g", help="Spark driver memory")
@@ -87,6 +92,8 @@ def read_events(spark):
         .option("startingOffsets", "earliest")  # for a new topic. After that, the checkpoint
         .option("maxOffsetsPerTrigger", 5000)
         .option("failOnDataLoss", "false")
+        # Kafka holds back an answer for up to 500 ms, hoping for more messages
+        .option("kafka.fetch.max.wait.ms", "20")
         .load()
     )
 
@@ -102,81 +109,59 @@ def parse_events(events):
     )
 
 
-def batch_folder(out):
-    """The newest retrain if there is one, otherwise the results of steps 1 and 2."""
-    production = Path(out) / "production"
-    return (production if production.exists() else Path(out)).resolve()
+def load_ranking_data(conn, liked):
+    """What the ranking needs for these guests, from the last training run."""
+    guests = list(liked)
+    recent = {movie for movies in liked.values() for movie in movies[:RECENT_LIKES]}
+    als, similar, rated = defaultdict(list), defaultdict(list), defaultdict(set)
+    # float8 keeps the exact score. Without it, PostgreSQL sends a rounded one
+    for guest, movie, score in conn.execute(
+        """SELECT user_id, movie_id, score::float8 FROM recommendations
+           WHERE user_id = ANY(%s) AND rank <= %s""",
+        (guests, ALS_MOVIES),
+    ):
+        als[guest].append((movie, score))
+    for movie, other, similarity in conn.execute(
+        """SELECT movie_id, similar_movie_id, similarity FROM similar_movies
+           WHERE movie_id = ANY(%s)""",
+        (list(recent),),
+    ):
+        similar[movie].append((other, similarity))
+    for guest, movie in conn.execute(
+        "SELECT user_id, movie_id FROM rated_movies WHERE user_id = ANY(%s)", (guests,)
+    ):
+        rated[guest].add(movie)
+    return als, similar, rated
 
 
-def load_tables(spark, folder, db):
-    """Batch results, kept in memory so updates are quick."""
-    out = folder
-    seen = spark.read.parquet(str(out / "train")).select("userId", "movieId").cache()
-    base = (
-        spark.read.parquet(str(out / "recommendations"))
-        .filter(F.col("rank") <= ALS_MOVIES)
-        .select("userId", "movieId", "score").cache()
-    )
-    with psycopg.connect(db) as conn:
-        rows = conn.execute(
-            "SELECT movie_id, similar_movie_id, similarity FROM similar_movies"
-        ).fetchall()
-    similar = spark.createDataFrame(rows, "likedId INT, movieId INT, similarity DOUBLE").cache()
-    for table in (seen, base, similar):
-        table.count()
-    return seen, base, similar
+def rank(liked, als, similar, rated, k):
+    """
+    One guest's list, best first. `liked` has the newest like first. Each movie comes
+    with the like that added most to its score, or None if only ALS suggested it.
+    """
+    scores = defaultdict(float, als)
+    because = {}
+    for i, like in enumerate(liked[:RECENT_LIKES]):
+        for movie, similarity in similar.get(like, ()):
+            added = DECAY**i * similarity
+            scores[movie] += added
+            if movie not in because or added > because[movie][0]:
+                because[movie] = (added, like)
+    hidden = rated.union(liked)
+    best = sorted((-score, movie) for movie, score in scores.items() if movie not in hidden)
+    return [
+        {"movie_id": movie, "because": because[movie][1] if movie in because else None}
+        for _, movie in best[:k]
+    ]
 
 
-def rerank(spark, likes, seen, base, similar, k):
-    """likes: list of (userId, likedId, weight). A weight of 0 is only excluded."""
-    likes = spark.createDataFrame(likes, "userId INT, likedId INT, weight DOUBLE").cache()
-    users = likes.select("userId").distinct()
-
-    from_likes = (
-        likes.filter("weight > 0").join(similar, "likedId")
-        .withColumn("score", F.col("weight") * F.col("similarity"))
-        .select("userId", "movieId", "score", "likedId", F.col("score").alias("like_score"))
-    )
-    from_als = base.join(F.broadcast(users), "userId").select(
-        "userId", "movieId", F.col("score").cast("double"),
-        F.lit(None).cast("int").alias("likedId"), F.lit(0.0).alias("like_score"),
-    )
-    already_liked = likes.select("userId", F.col("likedId").alias("movieId"))
-    already_seen = seen.join(F.broadcast(users), "userId")
-    w = Window.partitionBy("userId").orderBy(F.desc("score"), "movieId")
-    rows = (
-        from_likes.unionByName(from_als)
-        .groupBy("userId", "movieId")
-        .agg(F.sum("score").alias("score"), F.max_by("likedId", "like_score").alias("because"))
-        .join(already_seen, ["userId", "movieId"], "left_anti")
-        .join(already_liked, ["userId", "movieId"], "left_anti")
-        .withColumn("rank", F.row_number().over(w))
-        .filter(F.col("rank") <= k)
-        .orderBy("userId", "rank")
-        .collect()
-    )
-    likes.unpersist()
-    return rows
-
-
-def make_batch_handler(spark, store, args):
-    current = {"folder": batch_folder(args.out)}
-    current["tables"] = load_tables(spark, current["folder"], args.db)
-
+def make_batch_handler(store, args):
     def handle(batch, batch_id):
         # A guest's events share a partition, so the offset gives their order
         events = sorted(batch.collect(), key=lambda e: e["offset"])
         if not events:
             return
         start = time.time()
-
-        # Switch to the new model if a retrain has finished
-        folder = batch_folder(args.out)
-        if folder != current["folder"]:
-            for table in current["tables"]:
-                table.unpersist()
-            current.update(folder=folder, tables=load_tables(spark, folder, args.db))
-            print("Loaded the newly trained model", flush=True)
 
         with psycopg.connect(args.db) as conn:
             # Deleting a guest waits until this is saved, and then removes it too
@@ -204,21 +189,13 @@ def make_batch_handler(spark, store, args):
                 (guests,),
             ):
                 liked.setdefault(user, []).append(movie)
-            weighted = [
-                (user, movie, DECAY**i if i < RECENT_LIKES else 0.0)
-                for user in liked
-                for i, movie in enumerate(liked[user])
-            ]
-
-            movies = {user: [] for user in liked}
-            if weighted:
-                for r in rerank(spark, weighted, *current["tables"], args.k):
-                    movies[r["userId"]].append({"movie_id": r["movieId"], "because": r["because"]})
+            als, similar, rated = load_ranking_data(conn, liked)
             pipe = store.pipeline()
             for user in set(guests) - set(liked):  # the last like was removed
                 pipe.delete(f"recs:user:{user}")
             for user in liked:
-                pipe.set(f"recs:user:{user}", json.dumps(movies[user]), ex=KEEP_SECONDS)
+                movies = rank(liked[user], als[user], similar, rated[user], args.k)
+                pipe.set(f"recs:user:{user}", json.dumps(movies), ex=KEEP_SECONDS)
             pipe.execute()
             conn.cursor().executemany(
                 "UPDATE guests SET last_event = greatest(last_event, %s) WHERE guest_id = %s",
@@ -256,14 +233,12 @@ def main():
         .master("local[4]")
         .config("spark.jars.packages", connector)
         .config("spark.driver.memory", args.memory)
-        .config("spark.sql.shuffle.partitions", "4")
         .config("spark.ui.showConsoleProgress", "false")
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("ERROR")
 
-    print("Loading the batch results...", flush=True)
-    handler = make_batch_handler(spark, store, args)
+    handler = make_batch_handler(store, args)
     stream = (
         parse_events(read_events(spark)).writeStream
         .foreachBatch(handler)
