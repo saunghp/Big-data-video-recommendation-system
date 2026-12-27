@@ -1,3 +1,5 @@
+"use client";
+
 import Image, { type ImageLoaderProps } from "next/image";
 import { useState } from "react";
 import type { Movie } from "./store";

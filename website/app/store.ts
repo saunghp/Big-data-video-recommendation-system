@@ -1,6 +1,7 @@
 import { create } from "zustand";
+import { API } from "./api";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const SAVED_USER = "userId"; // the browser remembers who is watching
 export const NEW_USER = 900001; // not a MovieLens user, so has no ratings, so the API falls back to popular movies
 
 export type Movie = {
@@ -28,16 +29,13 @@ type State = {
   pending: number[]; // liked, but not in the recommendations yet
   message: string;
 
-  picked: Movie | null;
   query: string;
-  list: Movie[]; // similar movies or search results
+  list: Movie[]; // search results
   listStatus: Status;
 
   start: () => void;
   setUser: (userId: number) => void;
   search: (query: string) => Promise<void>;
-  pick: (movie: Movie) => Promise<void>;
-  back: () => void;
   like: (movie: Movie) => Promise<void>;
   resetLikes: () => Promise<void>;
   clearMessage: () => void;
@@ -95,17 +93,6 @@ export const useStore = create<State>((set, get) => {
     }
   }
 
-  // Used by search and similar movies. Ignores answers that arrive too late.
-  async function loadList(load: () => Promise<Movie[]>, isCurrent: () => boolean) {
-    set({ list: [], listStatus: "loading" });
-    try {
-      const list = await load();
-      if (isCurrent()) set({ list, listStatus: "ready" });
-    } catch {
-      if (isCurrent()) set({ listStatus: "failed" });
-    }
-  }
-
   return {
     users: [1],
     userId: 1,
@@ -114,12 +101,14 @@ export const useStore = create<State>((set, get) => {
     rows: null,
     pending: [],
     message: "",
-    picked: null,
     query: "",
     list: [],
     listStatus: "ready",
 
     start: () => {
+      const saved = Number(localStorage.getItem(SAVED_USER));
+      if (saved === NEW_USER) set({ userId: saved });
+      else if (Number.isInteger(saved) && saved > 0) set({ userId: saved, users: [saved] });
       call<number[]>("/users?limit=50")
         .then((users) => set({ users }))
         .catch(() => {}); // loadRecs shows the error
@@ -127,31 +116,24 @@ export const useStore = create<State>((set, get) => {
     },
 
     setUser: (userId) => {
+      localStorage.setItem(SAVED_USER, String(userId));
       rowsRequest++; // drop rows that are still loading for the previous user
-      set({ userId, recs: null, recsStatus: "loading", rows: null, pending: [], picked: null, query: "", message: "" });
+      set({ userId, recs: null, recsStatus: "loading", rows: null, pending: [], query: "", message: "" });
       loadRecs();
     },
 
     search: async (text) => {
       const query = text.trim();
       if (query === get().query) return;
-      set({ query, picked: null });
+      set({ query, list: [], listStatus: "loading" });
       if (query.length < 2) return;
-      await loadList(
-        () => call<Movie[]>(`/movies?limit=24&q=${encodeURIComponent(query)}`),
-        () => get().query === query && !get().picked,
-      );
+      try {
+        const list = await call<Movie[]>(`/movies?limit=24&q=${encodeURIComponent(query)}`);
+        if (get().query === query) set({ list, listStatus: "ready" }); // ignore answers that arrive too late
+      } catch {
+        if (get().query === query) set({ listStatus: "failed" });
+      }
     },
-
-    pick: async (movie) => {
-      set({ picked: movie });
-      await loadList(
-        async () => (await call<{ similar: Movie[] }>(`/movies/${movie.movie_id}/similar?limit=12`)).similar,
-        () => get().picked?.movie_id === movie.movie_id,
-      );
-    },
-
-    back: () => set({ picked: null, query: "" }),
 
     like: async (movie) => {
       const { userId } = get();

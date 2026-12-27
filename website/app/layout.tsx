@@ -2,6 +2,7 @@ import { AppRouterCacheProvider } from "@mui/material-nextjs/v16-appRouter";
 import type { Metadata } from "next";
 import { Geist } from "next/font/google";
 import Providers from "./providers";
+import Shell from "./shell";
 
 const geist = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 
@@ -15,7 +16,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={geist.variable} suppressHydrationWarning>
       <body>
         <AppRouterCacheProvider>
-          <Providers>{children}</Providers>
+          <Providers>
+            <Shell>{children}</Shell>
+          </Providers>
         </AppRouterCacheProvider>
       </body>
     </html>

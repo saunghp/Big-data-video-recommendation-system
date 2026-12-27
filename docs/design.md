@@ -76,6 +76,19 @@ If any step before the link moves fails, the live lists stay as they were. The l
 - Rows hold up to 12 movies. Rows with fewer than 5 are left out.
 - The rows are a separate request, because the website checks the recommendations every second after a like. It loads the rows again only when the recommendations or likes change.
 
+### Movie pages
+
+`/movie/{id}` uses the MovieLens id. Next.js renders it on the server from two sources:
+
+| Source | Gives | If it fails |
+|---|---|---|
+| FastAPI | Title, year, genres and similar movies | The page shows an error with a retry button |
+| TMDB | Image, description, length and trailer | The page leaves these out |
+
+- Only the Next.js server calls the TMDB API, so the key never reaches the browser. Answers are cached for weeks, and errors are not cached.
+- Nothing is loaded from YouTube until the visitor presses Play.
+- The browser remembers the chosen user, so a like after a refresh is saved to the right person.
+
 ## Recommendation algorithm
 
 ### Offline: ALS matrix factorisation

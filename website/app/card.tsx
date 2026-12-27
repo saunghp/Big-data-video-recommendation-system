@@ -1,3 +1,5 @@
+"use client";
+
 import Favorite from "@mui/icons-material/Favorite";
 import FavoriteBorder from "@mui/icons-material/FavoriteBorder";
 import Box from "@mui/material/Box";
@@ -6,6 +8,7 @@ import IconButton from "@mui/material/IconButton";
 import Stack from "@mui/material/Stack";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
+import Link from "next/link";
 import Poster from "./poster";
 import { useStore, type Movie } from "./store";
 
@@ -23,13 +26,13 @@ export function useLiked(movie: Movie) {
 export default function MovieCard({ movie, sizes }: { movie: Movie; sizes: string }) {
   const liked = useLiked(movie);
   const like = useStore((s) => s.like);
-  const pick = useStore((s) => s.pick);
 
   return (
     <Box component="article" sx={{ minWidth: 0 }}>
       <ButtonBase
-        onClick={() => pick(movie)}
-        aria-label={`See movies similar to ${movie.title}`}
+        component={Link}
+        href={`/movie/${movie.movie_id}`}
+        aria-label={`More about ${movie.title}`}
         sx={{
           position: "relative", display: "flex", width: "100%", aspectRatio: "16 / 9", overflow: "hidden",
           borderRadius: 1, alignItems: "flex-end", justifyContent: "flex-start", textAlign: "left",
