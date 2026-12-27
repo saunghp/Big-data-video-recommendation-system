@@ -8,6 +8,7 @@ import { API } from "../../api";
 import Banner from "../../banner";
 import MovieRow, { LoadingRow } from "../../row";
 import type { Movie } from "../../store";
+import { shortTitle } from "../../title";
 import { getDetails, hasKey, type Details } from "../../tmdb";
 import Trailer from "./trailer";
 
@@ -35,8 +36,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   if (!found) return { title: "Movie not found" };
   const { movie } = found;
   const extras = await getExtras(movie);
-  const title = movie.year ? `${movie.title} (${movie.year})` : movie.title;
-  const description = extras?.overview ?? `Movies similar to ${movie.title}`;
+  const name = shortTitle(movie.title);
+  const title = movie.year ? `${name} (${movie.year})` : name;
+  const description = extras?.overview ?? `Movies similar to ${name}`;
   const images = extras?.backdrop ? [`https://image.tmdb.org/t/p/w1280${extras.backdrop}`] : [];
   return { title, description, openGraph: { title, description, images, type: "video.movie" } };
 }
@@ -106,7 +108,7 @@ async function About({ movie }: { movie: Movie }) {
 function LoadingMovie() {
   return (
     <>
-      <Skeleton variant="rounded" sx={{ width: "100%", height: { xs: 380, md: 440 } }} />
+      <Skeleton variant="rounded" sx={{ width: "100%", height: { xs: 460, md: 440 } }} />
       <LoadingRow />
     </>
   );

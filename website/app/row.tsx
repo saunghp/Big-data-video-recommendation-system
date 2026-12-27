@@ -11,10 +11,26 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import MovieCard from "./card";
 import { useStore, type Movie } from "./store";
 
-const CARD_WIDTH = { xs: "72vw", sm: 280 };
+// Whole cards only: one to four, depending on the width of the row
+const GAP = 20;
+const CARDS = {
+  "--cards": 1,
+  "@container (min-width: 500px)": { "--cards": 2 },
+  "@container (min-width: 760px)": { "--cards": 3 },
+  "@container (min-width: 1020px)": { "--cards": 4 },
+};
+const CARD_WIDTH = `calc((100% - (var(--cards) - 1) * ${GAP}px) / var(--cards))`;
+const HEADING = { fontSize: "clamp(1.3rem, 2.4vw, 1.65rem)" };
+
+type Props = {
+  title: string;
+  movies: Movie[];
+  genre?: string; // the row is about this genre
+  action?: ReactNode;
+};
 
 /** Movies that scroll sideways: swipe, use the arrows, or press Tab. */
-export default function MovieRow({ title, movies, action }: { title: string; movies: Movie[]; action?: ReactNode }) {
+export default function MovieRow({ title, movies, genre, action }: Props) {
   const dismissed = useStore((s) => s.dismissed);
   const visible = movies.filter((movie) => !dismissed.includes(movie.movie_id));
   const list = useRef<HTMLUListElement>(null);
@@ -38,17 +54,21 @@ export default function MovieRow({ title, movies, action }: { title: string; mov
   }, [movies, visible.length]);
 
   function scroll(direction: 1 | -1) {
-    list.current?.scrollBy({ left: direction * list.current.clientWidth * 0.85 });
+    const el = list.current;
+    if (!el) return;
+    const { paddingLeft, paddingRight } = getComputedStyle(el);
+    const width = el.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+    el.scrollBy({ left: direction * (width + GAP) }); // the next full set of cards
   }
 
   return (
-    <Box component="section" aria-labelledby={headingId} sx={{ mt: 5 }}>
-      <Stack direction="row" sx={{ mb: 1, gap: 1, minHeight: 44, alignItems: "center" }}>
-        <Typography id={headingId} variant="h2" sx={{ flexGrow: 1, minWidth: 0, overflowWrap: "anywhere" }}>
+    <Box component="section" aria-labelledby={headingId} sx={{ mt: 4, containerType: "inline-size" }}>
+      <Stack direction="row" sx={{ mb: 0.5, gap: 1, minHeight: 40, alignItems: "center" }}>
+        <Typography id={headingId} variant="h2" sx={{ ...HEADING, flexGrow: 1, minWidth: 0, overflowWrap: "anywhere" }}>
           {title}
         </Typography>
         {action}
-        <Box sx={{ display: { xs: "none", sm: "flex" }, flexShrink: 0 }}>
+        <Box sx={{ display: "flex", flexShrink: 0 }}>
           <IconButton onClick={() => scroll(-1)} disabled={!canScroll.left} aria-label={`Scroll ${title} left`}>
             <ChevronLeft />
           </IconButton>
@@ -64,14 +84,14 @@ export default function MovieRow({ title, movies, action }: { title: string; mov
         onScroll={measure}
         sx={{
           // The padding leaves room for the focus outline, which would be cut off
-          display: "flex", gap: 2.5, m: -1, p: 1, listStyle: "none", overflowX: "auto", scrollbarWidth: "none",
-          scrollSnapType: "x proximity", scrollPaddingInline: 8, scrollBehavior: "smooth",
+          ...CARDS, display: "flex", gap: `${GAP}px`, m: -1, p: 1, listStyle: "none", overflowX: "auto", scrollbarWidth: "none",
+          scrollSnapType: "x mandatory", scrollPaddingInline: 8, scrollBehavior: "smooth",
           "@media (prefers-reduced-motion: reduce)": { scrollBehavior: "auto" },
         }}
       >
         {visible.map((movie) => (
           <Box component="li" key={movie.movie_id} sx={{ width: CARD_WIDTH, flexShrink: 0, scrollSnapAlign: "start" }}>
-            <MovieCard movie={movie} sizes="(max-width: 600px) 72vw, 280px" />
+            <MovieCard movie={movie} genre={genre} sizes="(max-width: 548px) 100vw, (max-width: 808px) 50vw, 340px" />
           </Box>
         ))}
       </Box>
@@ -81,10 +101,10 @@ export default function MovieRow({ title, movies, action }: { title: string; mov
 
 export function LoadingRow() {
   return (
-    <Box sx={{ mt: 5 }} aria-label="Loading movies">
-      <Skeleton variant="text" sx={{ width: 220, fontSize: 32, mb: 1 }} />
-      <Stack direction="row" sx={{ gap: 2.5, overflow: "hidden" }}>
-        {Array.from({ length: 5 }, (_, i) => (
+    <Box sx={{ mt: 4, containerType: "inline-size" }} aria-label="Loading movies">
+      <Skeleton variant="text" sx={{ ...HEADING, width: 200, mb: 0.5 }} />
+      <Stack direction="row" sx={{ ...CARDS, gap: `${GAP}px`, overflow: "hidden" }}>
+        {Array.from({ length: 4 }, (_, i) => (
           <Skeleton key={i} variant="rounded" sx={{ width: CARD_WIDTH, height: "auto", aspectRatio: "16 / 9", flexShrink: 0 }} />
         ))}
       </Stack>

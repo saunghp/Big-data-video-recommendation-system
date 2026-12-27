@@ -7,6 +7,7 @@ import Link from "@mui/material/Link";
 import { useLayoutEffect, useState } from "react";
 import Poster from "../../poster";
 import type { Movie } from "../../store";
+import { shortTitle } from "../../title";
 
 /** Nothing is loaded from YouTube until Play is pressed. */
 export default function Trailer({ movie, youtubeId }: { movie: Movie; youtubeId: string }) {
@@ -22,7 +23,7 @@ export default function Trailer({ movie, youtubeId }: { movie: Movie; youtubeId:
           <iframe
             ref={(el) => el?.focus()}
             src={`https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=1&rel=0`}
-            title={`Trailer for ${movie.title}`}
+            title={`Trailer for ${shortTitle(movie.title)}`}
             allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
             referrerPolicy="strict-origin-when-cross-origin"
             style={{ position: "absolute", inset: 0, width: "100%", height: "100%", border: 0 }}
@@ -30,7 +31,7 @@ export default function Trailer({ movie, youtubeId }: { movie: Movie; youtubeId:
         ) : (
           <ButtonBase
             onClick={() => setPlaying(true)}
-            aria-label={`Play the trailer for ${movie.title}`}
+            aria-label={`Play the trailer for ${shortTitle(movie.title)}`}
             sx={{
               position: "absolute", inset: 0, width: "100%", fontFamily: "inherit",
               "&.Mui-focusVisible": { outline: "3px solid", outlineColor: "primary.main", outlineOffset: -3 },

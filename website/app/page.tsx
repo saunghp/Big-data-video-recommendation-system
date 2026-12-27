@@ -7,21 +7,57 @@ import Button from "@mui/material/Button";
 import Skeleton from "@mui/material/Skeleton";
 import Typography from "@mui/material/Typography";
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import Banner from "./banner";
 import MovieCard from "./card";
 import MovieRow, { LoadingRow } from "./row";
 import { ApiDown } from "./shell";
 import { useStore, type Movie } from "./store";
+import { shortTitle } from "./title";
+
+/** The movie's description: undefined while it loads, null if there is none. */
+function useOverview({ tmdb_id: id }: Movie) {
+  const [loaded, setLoaded] = useState<{ id: number; overview: string | null }>();
+  useEffect(() => {
+    if (!id) return;
+    let current = true;
+    fetch(`/api/overview/${id}`)
+      .then((res) => (res.ok ? res.json() : { overview: null }))
+      .catch(() => ({ overview: null }))
+      .then(({ overview }) => current && setLoaded({ id, overview }));
+    return () => {
+      current = false;
+    };
+  }, [id]);
+  if (!id) return null;
+  return loaded?.id === id ? loaded.overview : undefined;
+}
 
 function Hero({ movie }: { movie: Movie }) {
   const source = useStore((s) => s.recs?.source);
+  const overview = useOverview(movie);
   const reason = movie.because
-    ? `Because you liked ${movie.because}`
+    ? `Because you liked ${shortTitle(movie.because)}`
     : source === "popular"
       ? "The most rated movie"
       : "Your top match, based on people with similar taste";
   return (
-    <Banner movie={movie} reason={reason}>
+    <Banner
+      movie={movie}
+      reason={reason}
+      description={
+        overview !== null && (
+          <Typography
+            sx={{
+              mt: 1.5, maxWidth: "62ch", lineHeight: 1.5, minHeight: "3em", // keeps its place while the text loads
+              display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden",
+            }}
+          >
+            {overview}
+          </Typography>
+        )
+      }
+    >
       <Button component={Link} href={`/movie/${movie.movie_id}`} variant="outlined" size="large" color="inherit">
         More info
       </Button>
@@ -91,7 +127,7 @@ function HomeView() {
   if (!recs) {
     return (
       <>
-        <Skeleton variant="rounded" sx={{ width: "100%", height: { xs: 380, md: 440 } }} />
+        <Skeleton variant="rounded" sx={{ width: "100%", height: { xs: 460, md: 440 } }} />
         <LoadingRow />
       </>
     );
@@ -112,7 +148,18 @@ function HomeView() {
           )
         }
       />
-      {rows ? rows.map((row) => <MovieRow key={row.id} title={row.title} movies={row.movies} />) : <LoadingRow />}
+      {rows ? (
+        rows.map((row) => (
+          <MovieRow
+            key={row.id}
+            title={shortTitle(row.title)}
+            movies={row.movies}
+            genre={row.id.startsWith("genre-") ? row.id.slice("genre-".length) : undefined}
+          />
+        ))
+      ) : (
+        <LoadingRow />
+      )}
     </>
   );
 }

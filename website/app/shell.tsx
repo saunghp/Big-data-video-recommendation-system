@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { NEW_USER, useStore } from "./store";
+import { shortTitle } from "./title";
 
 function Header() {
   const { users, userId, setUser, search, query } = useStore();
@@ -174,7 +175,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           open
           autoHideDuration={8000}
           onClose={(_, why) => why !== "clickaway" && clearUndo()}
-          message={`${undo.title} is hidden`}
+          message={`${shortTitle(undo.title)} is hidden`}
           action={
             <Button size="small" color="inherit" onClick={() => setDismissed(undo, false)}>
               Undo
