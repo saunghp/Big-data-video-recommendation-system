@@ -92,13 +92,17 @@ Spark remembers which message it read last. If the Kafka topic is ever made agai
 ### The daily retrain
 
 1. `retrain.py` deletes old guests, then reads all ratings, plus the likes of guests who have 20 or more. A like counts as five stars.
-2. It trains implicit ALS with the settings chosen in step 2.
+2. It trains the implicit ALS model that `LIVE` in `step2_als.py` names. Ratings below 3.5 are left out of the training, but those movies still count as rated, so they are not recommended.
 3. `step3_save_to_db.py` replaces the PostgreSQL results in one transaction.
 4. The `output/production` link moves to the new run. The stream already uses the new results, because it reads them from PostgreSQL for each like.
 5. The live lists of those guests are cleared, because the new model already includes their likes.
 6. For guests with fewer than 20 likes who visited in the last 7 days, it sends a `refresh` event, and the stream makes their lists again with the new model.
 
 ALS can't learn much from a few likes, and every MovieLens user has at least 20 ratings, so guests need 20 as well. Until then, their lists come from movies similar to their likes.
+
+Training makes a Spark checkpoint every 10 iterations. Without them, 20 iterations sometimes crashed, because Spark remembers every step since the last one.
+
+**Going back.** `MODELS` in `step2_als.py` has the settings of the old and the new model. To go back, set `LIVE = "old"`, run `python retrain.py` and restart `start.sh`. This changes the training, the similar movies and the weight of the ALS scores together.
 
 If any step before the link moves fails, the live lists stay as they were. The last two runs are kept.
 
@@ -145,7 +149,7 @@ Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie o
 
 - The four users are listed in `starters.py`. The API only accepts those names, never a user id.
 - The profiles are view only. They have no like or hide buttons, and nothing is saved.
-- They were chosen because they differ: each has more than 100 ratings, and no movie was in two of the four top 10s when they were chosen. A retrain can change the lists.
+- They were chosen because they differ: each has more than 100 ratings, and no movie was in two of the four top 10s when they were chosen. A retrain can change the lists. The new model no longer fitted two of the first four users, so family and sci-fi have new ones.
 - The favourites were picked to fit the profile's name, so they are not everything that the user likes.
 - They belong to ml-latest-small. With another dataset the same ids are other people, so the API checks that the user has rated all 8 movies, and otherwise says the profile does not exist.
 
@@ -165,27 +169,33 @@ Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie o
 
 ### Offline: ALS matrix factorisation
 
-ALS learns a short list of numbers (factors) for each user and movie. The dot product of the two predicts how well they match. Two models are trained, because the metrics ask different questions:
+ALS learns a short list of numbers (factors) for each user and movie. The dot product of the two predicts how well they match. Two kinds of model are trained, because the metrics ask different questions:
 
 | Model | Predicts | Scored by | Chosen settings |
 |---|---|---|---|
 | Explicit ALS | The star rating | RMSE | rank 10, regularisation 0.2 |
-| Implicit ALS | What the user will choose | Precision@10, NDCG@10 | rank 10, regularisation 0.1, alpha 1.0 |
+| Implicit ALS, new | What the user will choose | Precision@10, NDCG@10 | rank 80, regularisation 0.1, alpha 0.1, 20 iterations, ratings of 3.5 or higher |
+| Implicit ALS, old | The same | The same | rank 10, regularisation 0.1, alpha 1.0, 10 iterations, all ratings |
 
-The website uses the implicit model. Movies that a user has already rated are removed.
+The website uses the new implicit model. Movies that a user has already rated are removed.
 
-**Similar movies** are found with cosine similarity between movie factors. Movies with fewer than 5 ratings are skipped, because their factors are unreliable.
+**Why only ratings of 3.5 or higher.** Implicit ALS treats every rating as a sign of interest, and a low one only as a weaker sign. A movie that somebody disliked therefore pulled similar movies into their list. Leaving low ratings out helped more than any other change.
+
+One of the 610 users has no rating that high, so the model does not know them. They get the most rated movies that they have not rated.
+
+**Similar movies** are found with cosine similarity between movie factors. A movie gets a list if it has 5 or more ratings of any kind, but only movies with 5 or more ratings of 3.5 or higher can be in one, because the factors of the others are unreliable. With the new model, 3,525 movies have a list instead of 3,650, and 2,412 can be suggested. All 1,297 movies with 20 or more ratings have one. Requiring 5 high ratings on both sides gave equally good lists, but would have left 1,238 movies without one.
 
 ### Real-time: re-ranking
 
 For each candidate movie `m`:
 
 ```
-score(m) = ALS score(m) + sum over recent likes i of 0.85^i x similarity(like_i, m)
+score(m) = 2 x ALS score(m) + sum over recent likes i of 0.85^i x similarity(like_i, m)
 ```
 
 - `i = 0` is the newest like, so older likes count less. The latest 20 are used.
 - The ALS score counts only for the first 10 of the user's saved movies.
+- It counts double, because the new model's scores are about half as high as the old one's (a median of 0.31 instead of 0.62 in the top 10). The old model used 1. See "Checking the live lists".
 - Rated and liked movies are removed, and the best 50 are kept.
 - The like that adds most to a score is shown as "Because you liked ...".
 
@@ -203,18 +213,40 @@ Kafka also waits up to 500 ms for more messages before it answers. The stream se
 - **Baseline:** movie averages for RMSE, and the most rated unseen movies for ranking.
 - **A hit** is a recommended movie that the user rated 4 or higher in the test period.
 
-| Metric | Baseline | ALS |
-|---|---|---|
-| RMSE | 1.0049 | 0.9461 |
-| Precision@10 | 0.0581 | 0.0735 |
-| NDCG@10 | 0.0756 | 0.0917 |
+| Metric | Popularity | Old ALS | New ALS |
+|---|---|---|---|
+| Precision@10 | 0.0581 | 0.0735 | 0.0943 |
+| NDCG@10 | 0.0756 | 0.0917 | 0.1182 |
+| Users with a hit | 32% | 41% | 49% |
+| Different movies recommended | 98 | 564 | 707 |
 
-`evaluate.py` compares the two lists for each of the 592 scored users, using the files saved by steps 1 and 2. It stops if its scores differ from theirs. The totals go to `output/evaluation.json`, and `--publish` also adds them to the website's `/results` page, which can hold several datasets. For ml-latest-small:
+RMSE is 1.0049 for movie averages and 0.9461 for explicit ALS, which the website does not use.
 
-- ALS has the better NDCG@10 for 165 users, the baseline for 116, and 311 see no difference. Of those 311, 298 had no hit in either list, and 13 had hits in both lists and the same score.
-- The average gain is 0.0161, with a 95% bootstrap confidence interval of 0.0045 to 0.0272.
+**How the new model was chosen.** `experiment.py` compared 172 ALS settings, 30 item-based models and 77 mixes of ALS and popularity on a validation split, and scored one winner on the test data. A mix with 40% popularity was not clearly better (NDCG@10 +0.0025, 95% interval -0.0028 to +0.0080), and gave people with less common tastes fewer movies of their favourite genre. The best rank and alpha are at the edge of what was tried, but going from rank 40 to 80 added little.
 
-These scores are for the offline model. The real-time re-ranking has not been evaluated separately.
+`evaluate.py` compares the three lists for each of the 592 scored users, using the files saved by steps 1 and 2. It stops if its scores differ from theirs. The totals go to `output/evaluation.json`, and `--publish` also adds them to the website's `/results` page, which can hold several datasets. For ml-latest-small:
+
+| New ALS against | Better | Same | Worse | Average gain in NDCG@10 | 95% bootstrap interval |
+|---|---|---|---|---|---|
+| Old ALS | 203 | 273 | 116 | 0.0265 | 0.0163 to 0.0369 |
+| Popularity | 226 | 264 | 102 | 0.0425 | 0.0298 to 0.0556 |
+
+About half of the users still have no hit. People with less common tastes got 1.22 movies of their favourite genre in their top 10, instead of 1.09, which could be luck. The 19 documentary fans got none, and horror fans less than one.
+
+### Checking the live lists
+
+Guests do not get the offline list. This was checked on the validation split, with MovieLens users acting as guests who gave some likes:
+
+| Guest | Old NDCG@10 | New NDCG@10 | 95% interval of the difference |
+|---|---|---|---|
+| 1 like | 0.0727 | 0.0748 | -0.0074 to +0.0115, no clear difference |
+| 3 likes | 0.0841 | 0.1001 | +0.0040 to +0.0280 |
+| 10 likes | 0.0939 | 0.1123 | +0.0050 to +0.0321 |
+| 20 or more, with ALS | 0.1029 | 0.1440 | +0.0246 to +0.0576 |
+
+- **Weight of the ALS scores:** with the new model, 1 gave 0.1330, 2 gave 0.1440 and 3 gave 0.1420, so it is 2. The gain from 1 to 2 is clear (95% interval +0.0030 to +0.0190).
+- **Less variety between guests:** with 3 likes, all lists together had 1,332 different movies instead of 1,702, and the movies in them are better known.
+- These numbers come from the data that also chose the weight, and MovieLens users are not real visitors.
 
 ## Database
 

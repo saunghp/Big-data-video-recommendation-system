@@ -1,5 +1,5 @@
 """
-Compare ALS with the popularity baseline, user by user, for the website's results page.
+Compare popularity, the old ALS and the new ALS, user by user, for the results page.
 
 Run step1_baseline.py and step2_als.py first, then:
     python evaluate.py              save the numbers to output/evaluation.json
@@ -12,8 +12,9 @@ It can hold several datasets. Publishing one leaves the others as they were.
 """
 
 import argparse
+import csv
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +24,10 @@ from pyspark.sql import functions as F
 from step1_baseline import RELEVANT_RATING, load, movie_stats, recommend_popular
 
 SAMPLES = 10_000  # for the confidence interval
+MODELS = ("popularity", "old", "new")
+# A less common taste: the genre has under 10% of all liked movies, and the user likes it
+# at least 1.5 times as often as the average user, with 5 or more liked movies
+RARE_GENRE, TASTE, MIN_LIKED = 0.10, 1.5, 5
 PUBLISHED = Path(__file__).resolve().parent / "website/app/results/results.json"
 
 
@@ -55,6 +60,32 @@ def score(lists, relevant, k):
         precision.append(hits.sum() / k)
         ndcg.append((hits * discount).sum() / discount[: len(liked)].sum())
     return np.array(precision), np.array(ndcg)
+
+
+def load_genres(data):
+    """The genres of each movie. IMAX is left out, because it is a screen format."""
+    with open(Path(data) / "movies.csv", encoding="utf-8", newline="") as f:
+        return {
+            int(r["movieId"]): set(r["genres"].split("|")) - {"IMAX", "(no genres listed)"}
+            for r in csv.DictReader(f)
+        }
+
+
+def find_tastes(likes, genres, users):
+    """
+    The favourite genre of each of these users with a less common taste. `likes` has the
+    movies that every user liked in the training data.
+    """
+    everyone = Counter(g for movies in likes.values() for m in movies for g in genres[m])
+    total = sum(len(movies) for movies in likes.values())
+    rare = {g: n / total for g, n in everyone.items() if n / total < RARE_GENRE}
+    tastes = {}
+    for user in users:
+        mine = Counter(g for m in likes.get(user, []) for g in genres[m] if g in rare)
+        lift = {g: n / len(likes[user]) / rare[g] for g, n in mine.items() if n >= MIN_LIKED}
+        if lift and max(lift.values()) >= TASTE:
+            tastes[user] = max(sorted(lift), key=lift.get)
+    return tastes
 
 
 def check(name, ours, saved):
@@ -91,6 +122,8 @@ def main():
     if not all(f.exists() for f in files):
         raise SystemExit("Run step1_baseline.py and step2_als.py first.")
     baseline, als = (json.loads(f.read_text()) for f in files)
+    if "implicit" not in als:
+        raise SystemExit("These results are from an older version. Run step2_als.py again.")
     if (baseline["data"], baseline["k"]) != (als["data"], als["k"]):
         raise SystemExit("Steps 1 and 2 used different --data or --k. Run them again.")
     k = baseline["k"]
@@ -115,7 +148,13 @@ def main():
     stats, _ = movie_stats(train)
 
     popular_lists = top_lists(recommend_popular(train, users, stats, k, args.pool), users, k)
-    als_lists = top_lists(spark.read.parquet(str(out / "recommendations")), users, k)
+    lists = {"popularity": popular_lists}
+    for name in ("old", "new"):
+        recs = spark.read.parquet(str(out / f"recommendations_{name}"))
+        lists[name] = top_lists(recs, users, k)
+    likes = defaultdict(list)
+    for r in train.filter(F.col("rating") >= RELEVANT_RATING).collect():
+        likes[r["userId"]].append(r["movieId"])
     size = (
         train.unionByName(test)
         .agg(
@@ -129,23 +168,40 @@ def main():
     size["movies_listed"] = listed.count()  # some movies have no ratings
     spark.stop()
 
-    base_precision, base_ndcg = score(popular_lists, relevant, k)
-    als_precision, als_ndcg = score(als_lists, relevant, k)
-    check("Baseline precision", base_precision.mean(), baseline["precision_at_k"])
-    check("Baseline NDCG", base_ndcg.mean(), baseline["ndcg_at_k"])
-    check("ALS precision", als_precision.mean(), als["precision_at_k"])
-    check("ALS NDCG", als_ndcg.mean(), als["ndcg_at_k"])
+    precision, ndcg = {}, {}
+    for name in MODELS:
+        precision[name], ndcg[name] = score(lists[name], relevant, k)
+        saved = baseline if name == "popularity" else als["implicit"][name]
+        check(f"{name} precision", precision[name].mean(), saved["precision_at_k"])
+        check(f"{name} NDCG", ndcg[name].mean(), saved["ndcg_at_k"])
 
-    gain = als_ndcg - base_ndcg
-    same = np.isclose(gain, 0)
-    low, high = confidence_interval(gain)
+    def compare(new, old):
+        gain = ndcg[new] - ndcg[old]
+        same = np.isclose(gain, 0)
+        low, high = confidence_interval(gain)
+        return {
+            "gain": round(float(gain.mean()), 4),
+            "low": round(float(low), 4),
+            "high": round(float(high), 4),
+            "better": int(((gain > 0) & ~same).sum()),
+            "same": int(same.sum()),
+            "worse": int(((gain < 0) & ~same).sum()),
+            # All of these are also in "same", because both of their scores are 0
+            "no_hit": int(((precision[new] == 0) & (precision[old] == 0)).sum()),
+        }
 
-    def pair(base, model):
-        return {"baseline": base, "als": model}
+    genres = load_genres(baseline["data"])
+    tastes = find_tastes(likes, genres, relevant)
 
-    def distinct(lists):
-        return len({movie for movies in lists.values() for movie in movies})
+    def genre_movies(name, fans):
+        """How many of their recommended movies have their favourite genre, on average."""
+        return round(float(np.mean(
+            [sum(tastes[u] in genres[m] for m in lists[name].get(u, [])) for u in fans]
+        )), 4)
 
+    fans = defaultdict(list)
+    for user, genre in tastes.items():
+        fans[genre].append(user)
     results = {
         "name": Path(baseline["data"]).name,
         "size": size,
@@ -153,23 +209,23 @@ def main():
         "train_ratings": baseline["train_ratings"],
         "test_ratings": baseline["test_ratings"],
         "users_scored": len(relevant),
-        "rmse": pair(baseline["rmse"], als["rmse"]),
-        "precision": pair(baseline["precision_at_k"], als["precision_at_k"]),
-        "ndcg": pair(baseline["ndcg_at_k"], als["ndcg_at_k"]),
-        "users_with_hit": pair(int((base_precision > 0).sum()), int((als_precision > 0).sum())),
-        "movies_recommended": pair(distinct(popular_lists), distinct(als_lists)),
-        "ndcg_gain": {
-            "mean": round(float(gain.mean()), 4),
-            "low": round(float(low), 4),
-            "high": round(float(high), 4),
+        # Predicting ratings is another task, with its own ALS model
+        "rmse": {"averages": baseline["rmse"], "als": als["rmse"]},
+        "models": {
+            name: {
+                "precision": round(float(precision[name].mean()), 4),
+                "ndcg": round(float(ndcg[name].mean()), 4),
+                "users_with_hit": int((precision[name] > 0).sum()),
+                "movies_recommended": len({m for top in lists[name].values() for m in top}),
+            }
+            for name in MODELS
         },
-        "users_by_ndcg": {
-            "better": int(((gain > 0) & ~same).sum()),
-            "same": int(same.sum()),
-            "worse": int(((gain < 0) & ~same).sum()),
-        },
-        # All of these are also in "same", because both of their scores are 0
-        "users_without_hit": int(((base_precision == 0) & (als_precision == 0)).sum()),
+        "new_against": {name: compare("new", name) for name in ("popularity", "old")},
+        "tastes": [
+            {"genre": genre, "users": len(users)}
+            | {name: genre_movies(name, users) for name in MODELS}
+            for genre, users in sorted(fans.items(), key=lambda x: (-len(x[1]), x[0]))
+        ],
     }
     text = json.dumps(results, indent=2)
     (out / "evaluation.json").write_text(text + "\n")

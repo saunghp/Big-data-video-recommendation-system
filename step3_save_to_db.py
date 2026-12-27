@@ -26,6 +26,7 @@ from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
 from step1_baseline import MOVIES_SCHEMA, movie_stats
+from step2_als import LIVE, MODELS
 
 LINKS_SCHEMA = "movieId INT, imdbId STRING, tmdbId INT"
 
@@ -78,16 +79,25 @@ def parse_args():
     return p.parse_args()
 
 
-def similar_movies(model, stats, top, min_ratings):
-    """Cosine similarity between the movie factors that ALS learned."""
+def similar_movies(model, train, top, min_ratings):
+    """
+    Cosine similarity between the movie factors that ALS learned. A movie gets a list if it
+    has `min_ratings` ratings of any kind. Only movies with that many ratings that the model
+    learned from can be in a list, because the factors of the others are less reliable.
+    """
+    counts = train.groupBy("movieId").agg(
+        F.count("*").alias("ratings"),
+        F.sum((F.col("rating") >= MODELS[LIVE]["min_rating"]).cast("int")).alias("learned"),
+    )
     items = (
         model.itemFactors.withColumnRenamed("id", "movieId")
-        .join(stats.filter(F.col("num_ratings") >= min_ratings), "movieId")
-        .select("movieId", "features").orderBy("movieId").collect()
+        .join(counts.filter(F.col("ratings") >= min_ratings), "movieId")
+        .select("movieId", "features", "learned").orderBy("movieId").collect()
     )
     ids = np.array([r["movieId"] for r in items])
     vectors = np.array([r["features"] for r in items], dtype=np.float32)
     lengths = np.linalg.norm(vectors, axis=1)
+    reliable = np.array([r["learned"] >= min_ratings for r in items])[lengths > 0]
     ids, vectors = ids[lengths > 0], vectors[lengths > 0]
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
 
@@ -96,6 +106,7 @@ def similar_movies(model, stats, top, min_ratings):
         block = vectors[start:start + 1000] @ vectors.T
         for row, scores in enumerate(block):
             scores[start + row] = -np.inf  # a movie is not similar to itself
+            scores[~reliable] = -np.inf
             best = [i for i in np.argsort(-scores)[:top] if np.isfinite(scores[i])]
             for rank, i in enumerate(best, start=1):
                 yield int(ids[start + row]), rank, int(ids[i]), float(scores[i])
@@ -189,7 +200,7 @@ def main():
     movie_rows = [tuple(r) for r in movies.collect()]
     rec_rows = [tuple(r) for r in recs.collect()]
     rated_rows = [tuple(r) for r in train.select("userId", "movieId").distinct().collect()]
-    similar_rows = list(similar_movies(model, stats, args.similar, args.min_ratings))
+    similar_rows = list(similar_movies(model, train, args.similar, args.min_ratings))
 
     print("\n=== Saving to PostgreSQL ===")
     with conn, conn.cursor() as cur:

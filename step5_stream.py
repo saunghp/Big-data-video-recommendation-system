@@ -40,6 +40,7 @@ from pyspark.sql import functions as F
 
 from guests import create_guests_table, lock_guests
 from likes import create_likes_table
+from step2_als import LIVE, MODELS
 
 KAFKA = os.environ.get("KAFKA_SERVERS", "localhost:9092")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
@@ -52,6 +53,7 @@ EVENT_SCHEMA = (
 RECENT_LIKES = 20  # how many of the latest likes affect the result
 DECAY = 0.85  # each older like counts 15% less than the one after it
 ALS_MOVIES = 10  # how many of the saved ALS recommendations are scored
+ALS_WEIGHT = MODELS[LIVE]["live_weight"]  # how much their scores count
 KEEP_SECONDS = 7 * 24 * 3600
 
 
@@ -143,7 +145,7 @@ def load_ranking_data(conn, liked):
            WHERE user_id = ANY(%s) AND rank <= %s""",
         (guests, ALS_MOVIES),
     ):
-        als[guest].append((movie, score))
+        als[guest].append((movie, ALS_WEIGHT * score))
     for movie, other, similarity in conn.execute(
         """SELECT movie_id, similar_movie_id, similarity FROM similar_movies
            WHERE movie_id = ANY(%s)""",

@@ -13,36 +13,114 @@
       "test_ratings": 20417,
       "users_scored": 592,
       "rmse": {
-        "baseline": 1.0049,
+        "averages": 1.0049,
         "als": 0.9461
       },
-      "precision": {
-        "baseline": 0.0581,
-        "als": 0.0735
+      "models": {
+        "popularity": {
+          "precision": 0.0581,
+          "ndcg": 0.0756,
+          "users_with_hit": 192,
+          "movies_recommended": 98
+        },
+        "old": {
+          "precision": 0.0735,
+          "ndcg": 0.0917,
+          "users_with_hit": 245,
+          "movies_recommended": 564
+        },
+        "new": {
+          "precision": 0.0943,
+          "ndcg": 0.1182,
+          "users_with_hit": 291,
+          "movies_recommended": 707
+        }
       },
-      "ndcg": {
-        "baseline": 0.0756,
-        "als": 0.0917
+      "new_against": {
+        "popularity": {
+          "gain": 0.0425,
+          "low": 0.0298,
+          "high": 0.0556,
+          "better": 226,
+          "same": 264,
+          "worse": 102,
+          "no_hit": 262
+        },
+        "old": {
+          "gain": 0.0265,
+          "low": 0.0163,
+          "high": 0.0369,
+          "better": 203,
+          "same": 273,
+          "worse": 116,
+          "no_hit": 263
+        }
       },
-      "users_with_hit": {
-        "baseline": 192,
-        "als": 245
-      },
-      "movies_recommended": {
-        "baseline": 98,
-        "als": 564
-      },
-      "ndcg_gain": {
-        "mean": 0.0161,
-        "low": 0.0045,
-        "high": 0.0272
-      },
-      "users_by_ndcg": {
-        "better": 165,
-        "same": 311,
-        "worse": 116
-      },
-      "users_without_hit": 298
+      "tastes": [
+        {
+          "genre": "Animation",
+          "users": 43,
+          "popularity": 0.6047,
+          "old": 1.8372,
+          "new": 2.0698
+        },
+        {
+          "genre": "Children",
+          "users": 36,
+          "popularity": 0.4167,
+          "old": 2.25,
+          "new": 2.0278
+        },
+        {
+          "genre": "Horror",
+          "users": 35,
+          "popularity": 0.4,
+          "old": 0.5429,
+          "new": 0.7714
+        },
+        {
+          "genre": "War",
+          "users": 35,
+          "popularity": 0.9429,
+          "old": 0.9429,
+          "new": 1.1429
+        },
+        {
+          "genre": "Mystery",
+          "users": 32,
+          "popularity": 0.4062,
+          "old": 1.125,
+          "new": 1.4375
+        },
+        {
+          "genre": "Musical",
+          "users": 27,
+          "popularity": 0.037,
+          "old": 1.0,
+          "new": 1.1852
+        },
+        {
+          "genre": "Documentary",
+          "users": 19,
+          "popularity": 0.0,
+          "old": 0.0526,
+          "new": 0.0
+        },
+        {
+          "genre": "Film-Noir",
+          "users": 16,
+          "popularity": 0.0,
+          "old": 0.1875,
+          "new": 0.375
+        },
+        {
+          "genre": "Western",
+          "users": 15,
+          "popularity": 0.0,
+          "old": 0.0667,
+          "new": 0.2
+        }
+      ]
     }
   ]
 }

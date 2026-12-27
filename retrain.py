@@ -10,7 +10,8 @@ This job makes the model that the website uses, so it learns from all of them.
 ALS can't learn much about a guest from a few likes, so guests join the training once
 they have 20. Until then the stream makes their lists from similar movies.
 
-If a run fails, the website keeps the previous model.
+LIVE in step2_als.py says which model to train. If a run fails, the website keeps the
+previous one.
 """
 
 import argparse
@@ -32,7 +33,7 @@ from pyspark.sql import functions as F
 from guests import FIRST_GUEST, KEEP_DAYS, MIN_LIKES, create_guests_table, delete_old_guests
 from likes import create_dismissed_table, create_likes_table
 from step1_baseline import load
-from step2_als import IMPLICIT_DEFAULT, fit_als, recommend
+from step2_als import LIVE, fit_implicit, recommend
 
 KAFKA = os.environ.get("KAFKA_SERVERS", "localhost:9092")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
@@ -83,12 +84,10 @@ def train(args, run):
     ratings.write.parquet(str(run / "train"))
     ratings = spark.read.parquet(str(run / "train")).cache()
 
-    metrics = Path(args.out) / "als_metrics.json"
-    params = (
-        json.loads(metrics.read_text())["implicit_params"] if metrics.exists() else IMPLICIT_DEFAULT
-    )
-    print(f"Training on {ratings.count():,} ratings, {len(likes):,} from guests", flush=True)
-    model = fit_als(ratings, params, implicit=True)
+    # This has all ratings, because rated movies are hidden even if the model leaves them out
+    print(f"Training the {LIVE} model from {ratings.count():,} ratings, "
+          f"{len(likes):,} from guests", flush=True)
+    model = fit_implicit(ratings, LIVE)
     model.save(str(run / "als_implicit"))
     users = ratings.select("userId").distinct()
     recommend(spark, model, ratings, users, args.k).write.parquet(str(run / "recommendations"))

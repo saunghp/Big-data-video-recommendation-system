@@ -20,9 +20,9 @@ MOODS = {
 # Four users of ml-latest-small, each with more than 100 ratings and a different taste.
 # key: (name, MovieLens user, some of the movies that they rated 4 stars or higher)
 PROFILES = {
-    "family": ("Family movies", 104, [595, 1148, 4306, 745, 41566, 38038, 588, 6377]),
+    "family": ("Family movies", 306, [60069, 177765, 134853, 68954, 6377, 152081, 115664, 136016]),
     "crime": ("Crime", 405, [288, 32587, 296, 1213, 1206, 111, 55820, 1089]),
-    "scifi": ("Sci-fi", 210, [2571, 260, 1527, 60069, 72998, 112852, 1196, 1270]),
+    "scifi": ("Sci-fi", 184, [109487, 164179, 79132, 112852, 89745, 106920, 122912, 48780]),
     "romance": ("Romance", 563, [1035, 6732, 899, 134393, 597, 912, 595, 4447]),
 }
 KNOWN = 50  # a movie with this many ratings counts as well known

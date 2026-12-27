@@ -1,5 +1,8 @@
 """
-Experiment: can the recommendations be better than those of the current model?
+Experiment: can the recommendations be better than those of the old model?
+
+The winner is now the live model. Here, "current model" means the one before it, which is
+called "old" in step2_als.py.
 
 Run step1_baseline.py and step2_als.py first, then:
     python experiment.py           try every model on validation data and pick one winner
@@ -28,7 +31,6 @@ How the winner is chosen, on validation data only:
 """
 
 import argparse
-import csv
 import json
 import os
 from collections import Counter
@@ -40,8 +42,9 @@ from pyspark.ml.recommendation import ALS
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
-from evaluate import confidence_interval, score, top_lists
+from evaluate import confidence_interval, find_tastes, load_genres, score, top_lists
 from step1_baseline import RELEVANT_RATING, split_by_time
+from step2_als import MODELS, use_checkpoints
 
 K = 10
 GOOD = 3.5  # "only good ratings" keeps ratings this high
@@ -52,10 +55,6 @@ ALPHAS, ITERATIONS = (0.1, 0.3, 1.0, 5.0), (5, 20)
 FIRST_SEED, NEW_SEEDS = 42, (1, 2, 3)
 NEIGHBOURS, SHRINK = (10, 20, 50, 100, 200), (0, 10, 50)
 WEIGHTS = (0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7)  # of popularity, in the mix
-
-# A less common taste: the genre has under 10% of all liked movies, and the user likes it
-# at least 1.5 times as often as the average user, with 5 or more liked movies
-RARE_GENRE, TASTE, MIN_LIKED = 0.10, 1.5, 5
 
 
 def parse_args():
@@ -95,17 +94,7 @@ class Split:
             user: [self.movies[i] for i in np.flatnonzero(row >= RELEVANT_RATING)]
             for user, row in zip(self.users, self.ratings)
         }
-        everyone = Counter(g for ids in likes.values() for m in ids for g in self.genres[m])
-        total = sum(len(ids) for ids in likes.values())
-        rare = {g: n / total for g, n in everyone.items() if n / total < RARE_GENRE}
-        tastes = {}
-        for user in self.liked_later:
-            mine = Counter(g for m in likes.get(user, []) for g in self.genres[m] if g in rare)
-            lift = {
-                g: n / len(likes[user]) / rare[g] for g, n in mine.items() if n >= MIN_LIKED
-            }
-            if lift and max(lift.values()) >= TASTE:
-                tastes[user] = max(sorted(lift), key=lift.get)
+        tastes = find_tastes(likes, self.genres, self.liked_later)
         self.own_share = {
             user: np.mean([genre in self.genres[m] for m in likes[user]])
             for user, genre in tastes.items()
@@ -449,16 +438,11 @@ def main():
         raise SystemExit(f"The test data was already used. See {tested}.")
     folder.mkdir(exist_ok=True)
 
-    with open(Path(args.data) / "movies.csv", encoding="utf-8", newline="") as f:
-        genres = {
-            # IMAX is a screen format, not a genre
-            int(r["movieId"]): set(r["genres"].split("|")) - {"IMAX", "(no genres listed)"}
-            for r in csv.DictReader(f)
-        }
+    genres = load_genres(args.data)
     saved = json.loads((out / "als_metrics.json").read_text())
-    params = saved["implicit_params"]
+    params = MODELS["old"]
     current = {"model": "als", "data": "all", "rank": params["rank"], "reg": params["regParam"],
-               "alpha": params["alpha"], "iterations": 10}
+               "alpha": params["alpha"], "iterations": params["maxIter"]}
 
     spark = (
         SparkSession.builder.appName("Experiment")
@@ -470,14 +454,15 @@ def main():
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("ERROR")
+    use_checkpoints(spark.sparkContext)
     train = spark.read.parquet(str(out / "train"))
 
     if args.test:
         split = Split(train, spark.read.parquet(str(out / "test")), genres)
         users = spark.createDataFrame([(int(u),) for u in split.liked_later], "userId INT")
-        lists = top_lists(spark.read.parquet(str(out / "recommendations")), users, K)
+        lists = top_lists(spark.read.parquet(str(out / "recommendations_old")), users, K)
         _, ndcg = score(lists, split.liked_later, K)
-        if abs(ndcg.mean() - saved["ndcg_at_k"]) > 0.0001:
+        if abs(ndcg.mean() - saved["implicit"]["old"]["ndcg_at_k"]) > 0.0001:
             raise SystemExit("The saved lists don't match als_metrics.json. Run step 2 again.")
         result = test(split, json.loads(chosen.read_text())["winner"], lists)
         tested.write_text(json.dumps(result, indent=2) + "\n")
