@@ -1,0 +1,74 @@
+# Big data video recommender
+
+Movie recommendations that update within seconds of a like. Spark trains a collaborative filtering model offline, and Kafka, Spark Structured Streaming and Redis keep the results fresh in real time.
+
+## Results
+
+Measured on MovieLens (ml-latest-small: 610 users, 9,742 movies). Each user's newest 20% of ratings were held back for testing, and settings were tuned on training data only.
+
+| Metric | Popularity baseline | ALS | Change |
+|---|---|---|---|
+| RMSE (lower is better) | 1.0049 | 0.9461 | 6% lower |
+| Precision@10 | 0.0581 | 0.0735 | 27% higher |
+| NDCG@10 | 0.0756 | 0.0917 | 21% higher |
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph Offline
+    ML[(MovieLens)] --> T[Spark ALS training]
+  end
+  T --> PG[(PostgreSQL)]
+  subgraph Real-time
+    K[[Kafka]] --> S[Spark Structured Streaming] --> R[(Redis)]
+  end
+  T --> S
+  S -- likes --> PG
+  PG -- likes --> T
+  PG --> API[FastAPI]
+  R --> API
+  API <--> W[Next.js website]
+  API -- likes --> K
+```
+
+- **Offline:** a daily job retrains on all ratings plus new likes.
+- **Real-time:** each like re-ranks that user's list.
+- **New users** see popular movies until their first like.
+- **If Redis is down,** the API falls back to PostgreSQL.
+
+The full design is in [docs/design.md](docs/design.md).
+
+## Run it
+
+You need Linux or WSL with Java 17, Python 3.11 or newer, Node.js 20.9 or newer, PostgreSQL and Docker. On Ubuntu:
+
+```bash
+sudo apt install openjdk-17-jdk python3-venv nodejs npm postgresql
+```
+
+1. Download `ml-latest-small.zip` from [GroupLens](https://grouplens.org/datasets/movielens/latest/) and unzip it into `data/`, so that `data/ml-latest-small/ratings.csv` exists.
+2. Set up once: `bash setup.sh`
+3. Start everything: `bash start.sh`
+4. Open http://localhost:3000
+
+Logs are in `logs/`. Press Ctrl+C to stop.
+
+## Files
+
+| File | Job |
+|---|---|
+| `step1_baseline.py` | Explore the data, split it by time, score the baseline |
+| `step2_als.py` | Tune, train and evaluate ALS |
+| `step3_save_to_db.py` | Save results to PostgreSQL |
+| `step4_api.py` | FastAPI service |
+| `step5_stream.py` | Real-time updates |
+| `retrain.py` | Daily offline retraining |
+| `likes.py` | The table that keeps likes |
+| `website/` | Next.js, TypeScript, MUI and Zustand |
+
+## Data
+
+MovieLens is not included, because its licence does not allow redistribution without permission.
+
+F. Maxwell Harper and Joseph A. Konstan. 2015. The MovieLens Datasets: History and Context. ACM Transactions on Interactive Intelligent Systems 5, 4: 19:1-19:19. https://doi.org/10.1145/2827872
