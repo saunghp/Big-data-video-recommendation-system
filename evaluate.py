@@ -5,7 +5,9 @@ Run step1_baseline.py and step2_als.py first, then:
     python evaluate.py              save the numbers to output/evaluation.json
     python evaluate.py --publish    also update the website's results page
 
-It uses the files that steps 1 and 2 saved, so nothing is trained again.
+It uses the files that steps 1 and 2 saved, so nothing is trained again. Spark does the work on
+the ratings, and Python only gets a few numbers per user, so large datasets fit in memory.
+run_32m.py uses the same functions.
 --publish changes website/app/results/results.json. Commit that file, so the
 page works without Spark or the API. It has totals only, no MovieLens data.
 It can hold several datasets. Publishing one leaves the others as they were.
@@ -18,7 +20,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
-from pyspark.sql import SparkSession
+from pyspark.sql import SparkSession, Window
 from pyspark.sql import functions as F
 
 from step1_baseline import RELEVANT_RATING, load, movie_stats, recommend_popular
@@ -38,6 +40,10 @@ def parse_args():
     p.add_argument("--pool", type=int, default=500, help="the --pool used in step 1")
     p.add_argument("--memory", default="2g", help="Spark driver memory")
     return p.parse_args()
+
+
+# top_lists, score and find_tastes keep every list in Python. That is fine for the small
+# dataset, and experiment.py uses them. Below them are the versions for any size.
 
 
 def top_lists(recs, users, k):
@@ -88,6 +94,61 @@ def find_tastes(likes, genres, users):
     return tastes
 
 
+def score_users(recs, relevant, k):
+    """
+    Precision and NDCG for every user in `relevant`, in order of user id. The same as score(),
+    but Spark does the counting. `recs` and `relevant` are Spark tables.
+    """
+    hits = (
+        recs.filter(F.col("rank") <= k)
+        .join(relevant, ["userId", "movieId"])
+        .groupBy("userId")
+        .agg(F.count("*").alias("hits"), F.sum(1 / F.log2(F.col("rank") + 1)).alias("dcg"))
+    )
+    rows = (
+        relevant.groupBy("userId").agg(F.count("*").alias("liked"))
+        .join(hits, "userId", "left").fillna(0, ["hits", "dcg"])
+        .orderBy("userId").select("liked", "hits", "dcg").collect()
+    )
+    liked, hits, dcg = np.array(rows, dtype=float).T
+    # The best possible DCG when a user has 1, 2, ... k liked movies
+    ideal = np.cumsum(1 / np.log2(np.arange(2, k + 2)))
+    return hits / k, dcg / ideal[np.minimum(liked, k).astype(int) - 1]
+
+
+def movie_genres(spark, genres):
+    """load_genres() as a Spark table with one row for each movie and genre."""
+    rows = [(movie, genre) for movie, names in genres.items() for genre in sorted(names)]
+    return F.broadcast(spark.createDataFrame(rows, "movieId INT, genre STRING"))
+
+
+def user_tastes(train, by_genre, users):
+    """The same as find_tastes(), as a Spark table with userId and genre."""
+    likes = train.filter(F.col("rating") >= RELEVANT_RATING).select("userId", "movieId")
+    total = likes.count()
+    everyone = likes.join(by_genre, "movieId").groupBy("genre").count().collect()
+    rare = [(r["genre"], r["count"] / total) for r in everyone if r["count"] / total < RARE_GENRE]
+    rare = F.broadcast(likes.sparkSession.createDataFrame(rare, "genre STRING, share DOUBLE"))
+    best = Window.partitionBy("userId").orderBy(F.desc("lift"), "genre")
+    likes = likes.join(users, "userId")
+    return (
+        likes.join(by_genre, "movieId").join(rare, "genre")
+        .groupBy("userId", "genre", "share").agg(F.count("*").alias("n"))
+        .filter(F.col("n") >= MIN_LIKED)
+        .join(likes.groupBy("userId").agg(F.count("*").alias("liked")), "userId")
+        .withColumn("lift", F.col("n") / F.col("liked") / F.col("share"))
+        .filter(F.col("lift") >= TASTE)
+        .withColumn("place", F.row_number().over(best))
+        .filter("place = 1").select("userId", "genre")
+    )
+
+
+def genre_movies(recs, tastes, by_genre):
+    """For each taste: how many recommended movies in total have that favourite genre."""
+    rows = recs.join(tastes, "userId").join(by_genre, ["movieId", "genre"])
+    return {r["genre"]: r["count"] for r in rows.groupBy("genre").count().collect()}
+
+
 def check(name, ours, saved):
     """The numbers here must agree with the ones that steps 1 and 2 reported."""
     if abs(ours - saved) > 0.0001:
@@ -102,6 +163,23 @@ def confidence_interval(gain):
     rng = np.random.default_rng(42)
     means = [rng.choice(gain, len(gain)).mean() for _ in range(SAMPLES)]
     return np.percentile(means, [2.5, 97.5])
+
+
+def compare(precision, ndcg, new, old):
+    """How much better `new` is than `old`, over the same users."""
+    gain = ndcg[new] - ndcg[old]
+    same = np.isclose(gain, 0)
+    low, high = confidence_interval(gain)
+    return {
+        "gain": round(float(gain.mean()), 4),
+        "low": round(float(low), 4),
+        "high": round(float(high), 4),
+        "better": int(((gain > 0) & ~same).sum()),
+        "same": int(same.sum()),
+        "worse": int(((gain < 0) & ~same).sum()),
+        # All of these are also in "same", because both of their scores are 0
+        "no_hit": int(((precision[new] == 0) & (precision[old] == 0)).sum()),
+    }
 
 
 def publish(results):
@@ -140,21 +218,28 @@ def main():
 
     train = spark.read.parquet(str(out / "train")).cache()
     test = spark.read.parquet(str(out / "test"))
-    liked = test.filter(F.col("rating") >= RELEVANT_RATING)
-    relevant = defaultdict(set)
-    for r in liked.select("userId", "movieId").orderBy("userId", "movieId").collect():
-        relevant[r["userId"]].add(r["movieId"])
-    users = liked.select("userId").distinct()
+    relevant = test.filter(F.col("rating") >= RELEVANT_RATING).select("userId", "movieId").cache()
+    users = relevant.select("userId").distinct()
     stats, _ = movie_stats(train)
 
-    popular_lists = top_lists(recommend_popular(train, users, stats, k, args.pool), users, k)
-    lists = {"popularity": popular_lists}
+    recs = {"popularity": recommend_popular(train, users, stats, k, args.pool)}
     for name in ("old", "new"):
-        recs = spark.read.parquet(str(out / f"recommendations_{name}"))
-        lists[name] = top_lists(recs, users, k)
-    likes = defaultdict(list)
-    for r in train.filter(F.col("rating") >= RELEVANT_RATING).collect():
-        likes[r["userId"]].append(r["movieId"])
+        recs[name] = spark.read.parquet(str(out / f"recommendations_{name}"))
+    by_genre = movie_genres(spark, load_genres(baseline["data"]))
+    tastes = user_tastes(train, by_genre, users).cache()
+    fans = {r["genre"]: r["count"] for r in tastes.groupBy("genre").count().collect()}
+
+    precision, ndcg, movies, in_genre = {}, {}, {}, {}
+    for name in MODELS:
+        top = recs[name].filter(F.col("rank") <= k).join(users, "userId").cache()
+        precision[name], ndcg[name] = score_users(top, relevant, k)
+        movies[name] = top.select("movieId").distinct().count()
+        in_genre[name] = genre_movies(top, tastes, by_genre)
+        top.unpersist()
+        saved = baseline if name == "popularity" else als["implicit"][name]
+        check(f"{name} precision", precision[name].mean(), saved["precision_at_k"])
+        check(f"{name} NDCG", ndcg[name].mean(), saved["ndcg_at_k"])
+
     size = (
         train.unionByName(test)
         .agg(
@@ -168,47 +253,13 @@ def main():
     size["movies_listed"] = listed.count()  # some movies have no ratings
     spark.stop()
 
-    precision, ndcg = {}, {}
-    for name in MODELS:
-        precision[name], ndcg[name] = score(lists[name], relevant, k)
-        saved = baseline if name == "popularity" else als["implicit"][name]
-        check(f"{name} precision", precision[name].mean(), saved["precision_at_k"])
-        check(f"{name} NDCG", ndcg[name].mean(), saved["ndcg_at_k"])
-
-    def compare(new, old):
-        gain = ndcg[new] - ndcg[old]
-        same = np.isclose(gain, 0)
-        low, high = confidence_interval(gain)
-        return {
-            "gain": round(float(gain.mean()), 4),
-            "low": round(float(low), 4),
-            "high": round(float(high), 4),
-            "better": int(((gain > 0) & ~same).sum()),
-            "same": int(same.sum()),
-            "worse": int(((gain < 0) & ~same).sum()),
-            # All of these are also in "same", because both of their scores are 0
-            "no_hit": int(((precision[new] == 0) & (precision[old] == 0)).sum()),
-        }
-
-    genres = load_genres(baseline["data"])
-    tastes = find_tastes(likes, genres, relevant)
-
-    def genre_movies(name, fans):
-        """How many of their recommended movies have their favourite genre, on average."""
-        return round(float(np.mean(
-            [sum(tastes[u] in genres[m] for m in lists[name].get(u, [])) for u in fans]
-        )), 4)
-
-    fans = defaultdict(list)
-    for user, genre in tastes.items():
-        fans[genre].append(user)
     results = {
         "name": Path(baseline["data"]).name,
         "size": size,
         "k": k,
         "train_ratings": baseline["train_ratings"],
         "test_ratings": baseline["test_ratings"],
-        "users_scored": len(relevant),
+        "users_scored": len(ndcg["new"]),
         # Predicting ratings is another task, with its own ALS model
         "rmse": {"averages": baseline["rmse"], "als": als["rmse"]},
         "models": {
@@ -216,15 +267,17 @@ def main():
                 "precision": round(float(precision[name].mean()), 4),
                 "ndcg": round(float(ndcg[name].mean()), 4),
                 "users_with_hit": int((precision[name] > 0).sum()),
-                "movies_recommended": len({m for top in lists[name].values() for m in top}),
+                "movies_recommended": movies[name],
             }
             for name in MODELS
         },
-        "new_against": {name: compare("new", name) for name in ("popularity", "old")},
+        "new_against": {
+            name: compare(precision, ndcg, "new", name) for name in ("popularity", "old")
+        },
         "tastes": [
-            {"genre": genre, "users": len(users)}
-            | {name: genre_movies(name, users) for name in MODELS}
-            for genre, users in sorted(fans.items(), key=lambda x: (-len(x[1]), x[0]))
+            {"genre": genre, "users": count}
+            | {name: round(in_genre[name].get(genre, 0) / count, 4) for name in MODELS}
+            for genre, count in sorted(fans.items(), key=lambda x: (-x[1], x[0]))
         ],
     }
     text = json.dumps(results, indent=2)

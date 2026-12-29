@@ -3,6 +3,7 @@ data/
 
 # Generated
 output/
+output-32m/
 logs/
 __pycache__/
 .venv/
