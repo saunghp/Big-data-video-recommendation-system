@@ -3,9 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-for tool in java python3 npm docker psql; do
+for tool in java python3 node npm docker psql; do
   command -v "$tool" >/dev/null || { echo "Please install $tool first. See README.md."; exit 1; }
 done
+# Check these now, because training takes minutes and the website and Kafka come last
+node -e 'const [a, b] = process.versions.node.split("."); process.exit(a > 20 || (a == 20 && b >= 9) ? 0 : 1)' || {
+  echo "Node.js $(node --version) is too old. Please install 20.9 or newer from https://nodejs.org"; exit 1; }
+docker info >/dev/null 2>&1 || { echo "Docker is not running, or you may not use it. Start it and try again."; exit 1; }
 if [ ! -f data/ml-latest-small/ratings.csv ]; then
   echo "Download ml-latest-small.zip from https://grouplens.org/datasets/movielens/latest/"
   echo "and unzip it into the data folder. Then run this again."

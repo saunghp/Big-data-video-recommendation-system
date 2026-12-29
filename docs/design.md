@@ -205,6 +205,20 @@ Everything the ranking needs is read from PostgreSQL by guest or by movie, using
 
 Kafka also waits up to 500 ms for more messages before it answers. The stream sets that to 20 ms, because one like should not wait for the next.
 
+**Before and after.** Measured on 27 December 2026 on one laptop, from the click until the page showed the new list. The old and the new code ran right after each other. Medians of 24 likes, in seconds:
+
+| Stage | Before | After |
+|---|---|---|
+| Website to Kafka | 0.05 | 0.04 |
+| Spark notices the message | 0.16 | 0.15 |
+| Spark reads it | 0.56 | 0.08 |
+| Ranking | 1.40 | under 0.01 |
+| Saving to PostgreSQL and Redis | 0.02 | 0.01 |
+| The website notices | 0.81 | 0.24 |
+| **Total** | **3.25** | **0.67** |
+
+The slowest like took 4.74 seconds before and 0.81 after. The total is a median too, so the stages do not add up to it exactly. The first like after a restart is slower, because Spark is still warming up: 6.63 seconds before and 2.56 after, over four restarts.
+
 ### Evaluation
 
 - **Data:** MovieLens ml-latest-small, with 100,836 ratings from 610 users. It lists 9,742 movies, and 9,724 of them have at least one rating.
