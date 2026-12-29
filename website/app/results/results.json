@@ -121,6 +121,107 @@
           "new": 0.2
         }
       ]
+    },
+    {
+      "name": "ml-32m",
+      "size": {
+        "ratings": 32000204,
+        "users": 200948,
+        "movies": 84432,
+        "movies_listed": 87585
+      },
+      "k": 10,
+      "train_ratings": 25520897,
+      "test_ratings": 6479307,
+      "users_scored": 197241,
+      "users_without_high_rating": 68,
+      "settings_from": "ml-latest-small",
+      "run": {
+        "seconds": 1606,
+        "peak_memory_mb": 5354,
+        "ratings_learned": 16251715
+      },
+      "models": {
+        "popularity": {
+          "precision": 0.0575,
+          "ndcg": 0.0731,
+          "users_with_hit": 65297,
+          "movies_recommended": 345
+        },
+        "new": {
+          "precision": 0.1111,
+          "ndcg": 0.1421,
+          "users_with_hit": 106981,
+          "movies_recommended": 2281
+        }
+      },
+      "new_against": {
+        "popularity": {
+          "gain": 0.069,
+          "low": 0.0683,
+          "high": 0.0698,
+          "better": 87776,
+          "same": 79240,
+          "worse": 30225,
+          "no_hit": 77452
+        }
+      },
+      "tastes": [
+        {
+          "genre": "Animation",
+          "users": 15881,
+          "popularity": 0.324,
+          "new": 2.8389
+        },
+        {
+          "genre": "War",
+          "users": 13245,
+          "popularity": 1.0479,
+          "new": 1.0229
+        },
+        {
+          "genre": "Mystery",
+          "users": 12835,
+          "popularity": 0.2877,
+          "new": 1.5085
+        },
+        {
+          "genre": "Horror",
+          "users": 12620,
+          "popularity": 0.4435,
+          "new": 1.3892
+        },
+        {
+          "genre": "Musical",
+          "users": 9730,
+          "popularity": 0.019,
+          "new": 1.1117
+        },
+        {
+          "genre": "Children",
+          "users": 9467,
+          "popularity": 0.1948,
+          "new": 2.1409
+        },
+        {
+          "genre": "Documentary",
+          "users": 5992,
+          "popularity": 0.0,
+          "new": 0.0354
+        },
+        {
+          "genre": "Film-Noir",
+          "users": 5700,
+          "popularity": 0.0,
+          "new": 0.8946
+        },
+        {
+          "genre": "Western",
+          "users": 4685,
+          "popularity": 0.0472,
+          "new": 0.1676
+        }
+      ]
     }
   ]
 }

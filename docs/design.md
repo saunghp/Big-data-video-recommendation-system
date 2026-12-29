@@ -233,6 +233,27 @@ RMSE is 1.0049 for movie averages and 0.9461 for explicit ALS, which the website
 
 About half of the users still have no hit. People with less common tastes got 1.22 movies of their favourite genre in their top 10, instead of 1.09, which could be luck. The 19 documentary fans got none, and horror fans less than one.
 
+### Testing on 32M
+
+`run_32m.py` tests the same model on MovieLens 32M: 32,000,204 ratings from 200,948 users, with 87,585 movies listed and 84,432 rated. The live website still uses the model trained on ml-latest-small. **The settings were chosen on the small dataset, not tuned for 32M**, so they may not be the best ones here.
+
+| Metric | Popularity | New ALS |
+|---|---|---|
+| Precision@10 | 0.0575 | 0.1111 |
+| NDCG@10 | 0.0731 | 0.1421 |
+| Users with a hit | 33% | 54% |
+| Different movies recommended | 345 | 2,281 |
+
+Both were scored on the same 197,241 users. The new ALS was better for 87,776, the same for 79,240 and worse for 30,225. The average gain in NDCG@10 is 0.0690, with a 95% bootstrap interval of 0.0683 to 0.0698. The interval only covers which users were drawn, not training the model again. 68 of the users had no training rating of 3.5 or higher. They got popular movies, as on the website, and they count.
+
+- **Cost:** 26m 46s and 5.2 GB of memory at most, on a laptop with 16 GB. Spark had 4 GB and 6 cores. ALS learned from 16,251,715 ratings of 3.5 or higher, and its training took 19m 29s.
+- **After a stop,** the same command continues with the next step. Only the ALS training can't continue in the middle. The run stops itself if less than 500 MB of memory is free.
+- **Memory:** `/tmp` is kept in memory here, so Spark's temporary files (up to 7 GB) go to the disk. Spark also counts the hits, and Python only gets a few numbers per user.
+- **Less common tastes:** the 5,992 documentary fans got almost no documentaries, as with the small dataset.
+- **Not measured:** the old ALS, RMSE, and the mix that website guests get.
+
+Everything is saved in `output-32m`, which Git ignores. `--publish` adds the totals to the results page, and only works for the full run. The page opens with 32M, and each dataset has its own link: `/results?data=32m` and `/results?data=small`.
+
 ### Checking the live lists
 
 Guests do not get the offline list. This was checked on the validation split, with MovieLens users acting as guests who gave some likes:

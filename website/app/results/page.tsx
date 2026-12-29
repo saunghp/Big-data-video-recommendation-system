@@ -2,13 +2,14 @@ import Box from "@mui/material/Box";
 import Link from "@mui/material/Link";
 import Typography from "@mui/material/Typography";
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import BackButton from "../back-button";
-import published from "./results.json"; // written by evaluate.py --publish
+import published from "./results.json"; // written by evaluate.py and run_32m.py, with --publish
 import DatasetSwitch from "./switch";
 
 export const metadata: Metadata = {
   title: "Model results",
-  description: "How the new model compares with the old one, and with simply showing popular movies",
+  description: "How the new ALS model compares with simply showing popular movies, on two MovieLens datasets",
 };
 
 // One meaning each on the whole page. Every pair was checked for colour blindness, and each
@@ -18,7 +19,39 @@ const OLD = "#e3c878";
 const POPULARITY = "#5a9bd6";
 const SAME = "#6f6166";
 
-type Results = (typeof published.datasets)[number];
+type Scores = { precision: number; ndcg: number; users_with_hit: number; movies_recommended: number };
+type Against = { gain: number; low: number; high: number; better: number; same: number; worse: number; no_hit: number };
+type Taste = { genre: string; users: number; popularity: number; old?: number; new: number };
+
+/** Only the small dataset has the old model and RMSE, and only 32M has the optional facts. */
+type Results = {
+  name: string;
+  size: { ratings: number; users: number; movies: number; movies_listed: number };
+  k: number;
+  train_ratings: number;
+  test_ratings: number;
+  users_scored: number;
+  users_without_high_rating?: number;
+  /** The dataset that the settings were chosen on, if it is another one. */
+  settings_from?: string;
+  run?: { seconds: number; peak_memory_mb: number; ratings_learned: number };
+  rmse?: { averages: number; als: number };
+  models: { new: Scores; old?: Scores; popularity: Scores };
+  new_against: { old?: Against; popularity: Against };
+  tastes: Taste[];
+};
+
+/** The largest first, because the first one opens when the link has no ?data=. */
+const DATASETS: Results[] = [...published.datasets].sort((a, b) => b.size.ratings - a.size.ratings);
+
+const LINKS: Record<string, { link: string; name: string }> = {
+  "ml-32m": { link: "32m", name: "32M" },
+  "ml-latest-small": { link: "small", name: "Small" },
+};
+const linkOf = ({ name }: Results) => LINKS[name] ?? { link: name, name };
+
+const LAPTOP_MEMORY = "16 GB"; // the only number about the run that isn't in results.json
+
 type Bar = { name: string; value: number; colour: string };
 
 const MODELS = [
@@ -27,12 +60,16 @@ const MODELS = [
   { key: "popularity", name: "Popularity", colour: POPULARITY },
 ] as const;
 
+/** The models that were tested on this dataset. */
+const modelsOf = (results: Results) => MODELS.filter(({ key }) => results.models[key]);
+
 /** One bar for each model. */
-function barsOf(results: Results, measure: keyof Results["models"]["new"]): Bar[] {
-  return MODELS.map(({ key, name, colour }) => ({ name, colour, value: results.models[key][measure] }));
+function barsOf(results: Results, measure: keyof Scores): Bar[] {
+  return modelsOf(results).map(({ key, name, colour }) => ({ name, colour, value: results.models[key]![measure] }));
 }
 
 const count = (n: number) => n.toLocaleString("en");
+const millions = (n: number) => `${(n / 1e6).toFixed(1)} million`;
 const score = (n: number) => n.toFixed(4);
 const percentOf = (n: number, results: Results) => `${Math.round((n / results.users_scored) * 100)}%`;
 
@@ -82,7 +119,7 @@ const measures = (results: Results) => [
     bars: barsOf(results, "movies_recommended"),
     format: count,
   },
-  {
+  ...(results.rmse ? [{
     name: "Error in predicted ratings",
     term: "RMSE",
     text: "A separate test. Another ALS model predicts star ratings, and the website does not use it. Lower is better.",
@@ -91,15 +128,22 @@ const measures = (results: Results) => [
       { name: "Movie averages", value: results.rmse.averages, colour: SAME },
     ],
     format: score,
-  },
+  }] : []),
 ];
 
 const tested = (results: Results) => [
   `Each user's oldest 80% of ratings were used for training, and the newest 20% for testing: ${count(results.train_ratings)} and ${count(results.test_ratings)} ratings.`,
-  "Settings were chosen on a part of the training data. The test data was only used at the end.",
+  results.settings_from
+    ? `Settings were chosen on the small dataset (${results.settings_from}), not tuned for ${linkOf(results).name}.`
+    : "Settings were chosen on a part of the training data. The test data was only used at the end.",
   `A hit is a recommended movie that the user rated 4 stars or higher in the test period. ${count(results.users_scored)} users had at least one such movie, so they are the ones scored.`,
-  "The new ALS learns only from ratings of 3.5 or higher. The old ALS learned from all ratings, so a movie that somebody disliked also counted as one they chose.",
+  results.models.old
+    ? "The new ALS learns only from ratings of 3.5 or higher. The old ALS learned from all ratings, so a movie that somebody disliked also counted as one they chose."
+    : "The new ALS learns only from ratings of 3.5 or higher, so a movie that somebody disliked does not count as one they chose.",
   "Popularity recommends the most rated movies that a user has not rated yet.",
+  ...(results.users_without_high_rating
+    ? [`${count(results.users_without_high_rating)} of the scored users had no training rating of 3.5 or higher. They got popular movies from both methods, and they count in the scores.`]
+    : []),
 ];
 
 const limits = (results: Results) => [
@@ -108,10 +152,17 @@ const limits = (results: Results) => [
     : "This was tested offline, not with real visitors.",
   `Even with the new model, ${percentOf(results.users_scored - results.models.new.users_with_hit, results)} of users got no movie that they went on to like.`,
   ...results.tastes
-    .filter((taste) => taste.new === 0)
-    .map((taste) => `The new model recommended no ${taste.genre} movies at all to the ${taste.users} users who like them most.`),
-  "The website's own model also learns from the newest 20% of ratings, so it is not exactly the model scored here.",
-  "Website guests get a mix of ALS and movies similar to their likes. That mix was only checked on a part of the training data, not on the test data.",
+    .filter((taste) => taste.new < 0.1)
+    .map((taste) => `The new model recommended ${taste.new === 0 ? "no" : "almost no"} ${taste.genre} movies ${taste.new === 0 ? "at all " : ""}to the ${count(taste.users)} users who like them most.`),
+  ...(results.settings_from
+    ? [
+        "Settings chosen on this dataset might give a better score.",
+        "Website guests get a mix of ALS and movies similar to their likes. That mix was not tested on this dataset.",
+      ]
+    : [
+        "The website's own model also learns from the newest 20% of ratings, so it is not exactly the model scored here.",
+        "Website guests get a mix of ALS and movies similar to their likes. That mix was only checked on a part of the training data, not on the test data.",
+      ]),
   "The split follows each user's own timeline, so all methods can learn from other people's later ratings.",
 ];
 
@@ -141,22 +192,61 @@ function List({ items }: { items: string[] }) {
   );
 }
 
-export default function ResultsPage() {
-  const options = published.datasets.map((results) => ({
-    name: results.name,
-    content: <DatasetResults results={results} />,
-  }));
+export default function ResultsPage({ searchParams }: PageProps<"/results">) {
   return (
     <>
       <BackButton />
-      {options.length > 1 ? <DatasetSwitch options={options} /> : options[0].content}
+      <Suspense fallback={<Box sx={{ minHeight: "100vh" }} />}>
+        <SelectedResults searchParams={searchParams} />
+      </Suspense>
+    </>
+  );
+}
+
+/** The dataset in the link, such as /results?data=small. */
+async function SelectedResults({ searchParams }: Pick<PageProps<"/results">, "searchParams">) {
+  const { data } = await searchParams;
+  const results = DATASETS.find((dataset) => linkOf(dataset).link === data) ?? DATASETS[0];
+  const options = DATASETS.map((dataset) => ({ ...linkOf(dataset), detail: `${count(dataset.size.ratings)} ratings` }));
+  return (
+    <>
+      {options.length > 1 && <DatasetSwitch options={options} selected={linkOf(results).link} />}
+      <DatasetResults results={results} />
+    </>
+  );
+}
+
+/** How long the test took, and what it needed. */
+function Run({ run }: { run: NonNullable<Results["run"]> }) {
+  const facts = [
+    { name: "Run time", value: `${Math.floor(run.seconds / 60)}m ${run.seconds % 60}s` },
+    { name: "Peak memory", value: `${(run.peak_memory_mb / 1024).toFixed(1)} GB` },
+    { name: "Laptop memory", value: LAPTOP_MEMORY },
+  ];
+  return (
+    <>
+      <Heading>Run on one laptop</Heading>
+      <Typography sx={{ maxWidth: "70ch" }}>
+        This covers the whole test, from reading the ratings to the scores. ALS learned from the{" "}
+        {millions(run.ratings_learned)} training ratings of 3.5 or higher.
+      </Typography>
+      <Box component="dl" sx={{ m: 0, mt: 3, display: "flex", flexWrap: "wrap", columnGap: 6, rowGap: 2 }}>
+        {facts.map(({ name, value }) => (
+          <Box key={name}>
+            <Typography component="dt" variant="body2" color="text.secondary">{name}</Typography>
+            <Typography component="dd" sx={{ m: 0, fontSize: 24, fontWeight: 650 }}>{value}</Typography>
+          </Box>
+        ))}
+      </Box>
     </>
   );
 }
 
 /** For how many users the new model was better or worse than another one. */
 function Comparison({ results, other }: { results: Results; other: "old" | "popularity" }) {
-  const { gain, low, high, better, same, worse, no_hit: noHit } = results.new_against[other];
+  const against = results.new_against[other];
+  if (!against) return null;
+  const { gain, low, high, better, same, worse, no_hit: noHit } = against;
   const { name, colour } = MODELS.find(({ key }) => key === other)!;
   const groups = [
     { name: "New ALS was better", value: better, colour: NEW },
@@ -197,6 +287,7 @@ function Comparison({ results, other }: { results: Results; other: "old" | "popu
 
 /** How many movies of their favourite genre people with less common tastes get. */
 function Tastes({ results }: { results: Results }) {
+  const models = modelsOf(results).toReversed();
   const number = { textAlign: "right", fontVariantNumeric: "tabular-nums" } as const;
   return (
     <Box
@@ -211,7 +302,7 @@ function Tastes({ results }: { results: Results }) {
         <tr>
           <th scope="col">Favourite genre</th>
           <Box component="th" scope="col" sx={{ "&&": number }}>Users</Box>
-          {MODELS.toReversed().map(({ key, name }) => (
+          {models.map(({ key, name }) => (
             <Box component="th" scope="col" key={key} sx={{ "&&": number }}>{name}</Box>
           ))}
         </tr>
@@ -220,10 +311,10 @@ function Tastes({ results }: { results: Results }) {
         {results.tastes.map((taste) => (
           <tr key={taste.genre}>
             <th scope="row">{taste.genre}</th>
-            <Box component="td" sx={{ "&&": number }}>{taste.users}</Box>
-            {MODELS.toReversed().map(({ key }) => (
+            <Box component="td" sx={{ "&&": number }}>{count(taste.users)}</Box>
+            {models.map(({ key }) => (
               <Box component="td" key={key} sx={{ "&&": { ...number, fontWeight: key === "new" ? 650 : 400 } }}>
-                {taste[key].toFixed(1)}
+                {taste[key]!.toFixed(1)}
               </Box>
             ))}
           </tr>
@@ -235,17 +326,26 @@ function Tastes({ results }: { results: Results }) {
 
 function DatasetResults({ results }: { results: Results }) {
   const { k, size } = results;
-  const hits = (key: keyof Results["models"]) => percentOf(results.models[key].users_with_hit, results);
+  const { popularity, old, new: now } = results.models;
+  const hits = (model: Scores) => percentOf(model.users_with_hit, results);
+  const charts = measures(results);
   return (
     <>
       <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "3fr 2fr" }, gap: { xs: 4, md: 8 }, alignItems: "end", pt: { md: 3 } }}>
         <Box>
           <Typography variant="h1" sx={{ fontSize: "clamp(2.1rem, 4.6vw, 3.5rem)", lineHeight: 1.08 }}>
-            {hits("new")} of users got a movie they went on to like
+            {hits(now)} of users got a movie they went on to like
           </Typography>
-          <Typography sx={{ mt: 2.5, fontSize: 18, maxWidth: "52ch" }}>
-            That is with {k} recommendations each from the new ALS model, the method behind this website. The old model
-            reached {hits("old")}, and simply showing the most popular movies {hits("popularity")}.
+          {results.settings_from && (
+            <Typography sx={{ mt: 2.5, fontSize: 18, fontWeight: 600, maxWidth: "52ch" }}>
+              This tests the same method on more data. The website&apos;s own model is trained on the small dataset.
+            </Typography>
+          )}
+          <Typography sx={{ mt: results.settings_from ? 1.5 : 2.5, fontSize: 18, maxWidth: "52ch" }}>
+            {results.settings_from ? `The ${hits(now)} is` : "That is"} with {k} recommendations each from the new ALS model, the method behind this website.{" "}
+            {old
+              ? `The old model reached ${hits(old)}, and simply showing the most popular movies ${hits(popularity)}.`
+              : `Simply showing the most popular movies reached ${hits(popularity)}.`}
           </Typography>
         </Box>
         <Box>
@@ -256,12 +356,14 @@ function DatasetResults({ results }: { results: Results }) {
         </Box>
       </Box>
 
+      {results.run && <Run run={results.run} />}
+
       <Heading>The models compared</Heading>
       <Typography color="text.secondary" sx={{ mb: 4 }}>
         Each chart has its own scale and starts at zero.
       </Typography>
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "repeat(2, minmax(0, 1fr))" }, columnGap: 8, rowGap: 5 }}>
-        {measures(results).map(({ name, term, text, bars, format }) => (
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", md: `repeat(${charts.length === 3 ? 3 : 2}, minmax(0, 1fr))` }, columnGap: charts.length === 3 ? 5 : 8, rowGap: 5 }}>
+        {charts.map(({ name, term, text, bars, format }) => (
           <Box component="section" key={name} sx={{ display: "flex", flexDirection: "column" }}>
             <Typography variant="h3" sx={{ fontSize: 20, fontWeight: 650 }}><ChartTitle name={name} term={term} /></Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, flexGrow: 1 }}>{text}</Typography>
@@ -281,7 +383,8 @@ function DatasetResults({ results }: { results: Results }) {
       <Heading>Less common tastes</Heading>
       <Typography sx={{ mb: 2.5, maxWidth: "70ch" }}>
         Some users like a genre much more than most people do. This is how many of their {k} recommended movies are from
-        that genre, on average. The groups are small, so differences between the models can be luck.
+        that genre, on average.
+        {results.tastes.every(({ users }) => users < 100) && " The groups are small, so differences between the models can be luck."}
       </Typography>
       <Tastes results={results} />
 

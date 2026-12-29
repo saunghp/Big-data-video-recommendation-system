@@ -4,8 +4,11 @@ Test the live ALS model on MovieLens 32M, next to the popularity baseline.
     python run_32m.py --data data/ml-latest-small    check this script on the small dataset
     python run_32m.py --sample 0.1                    a random 10% of the 32M users
     python run_32m.py                                 all 32M users
+    python run_32m.py --publish                       also show them on the results page
 
-This only tests the model. It never uses the website, its database or the output folder.
+This only tests the model. It never uses the website's database or the output folder, and
+only --publish changes a file of the website: website/app/results/results.json. It adds
+totals, no MovieLens data, and leaves the results of the small dataset as they are.
 Everything is saved in output-32m, one folder for each run. Each step is saved when it is
 done, so after a stop the same command continues with the next step. ALS can't continue in
 the middle of its training, so a stop in step 4 starts step 4 again.
@@ -35,7 +38,16 @@ from pyspark.ml.recommendation import ALSModel
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
-from evaluate import compare, score_users
+from evaluate import (
+    PUBLISHED,
+    compare,
+    genre_movies,
+    load_genres,
+    movie_genres,
+    publish,
+    score_users,
+    user_tastes,
+)
 from step1_baseline import RELEVANT_RATING, load, split_by_time
 from step2_als import MODELS, fit_als, fit_implicit, recommend
 
@@ -44,8 +56,10 @@ MODEL = "new"  # in step2_als.py
 SEED = 42
 TRIAL = 2  # iterations of the short training that comes before the real one
 LEAST_FREE = 500  # MB. Stop below this, before Ubuntu has to stop programs itself
-NOTE = "Settings were chosen on the small dataset (ml-latest-small), not tuned for 32M."
-STEPS = ("ratings", "split", "popularity", "train", "lists", "scores")
+SETTINGS_FROM = "ml-latest-small"
+NOTE = f"Settings were chosen on the small dataset ({SETTINGS_FROM}), not tuned for 32M."
+TEST = ("ratings", "split", "popularity", "train", "lists", "scores")
+STEPS = (*TEST, "tastes")  # the last one is only for the results page
 
 
 def parse_args():
@@ -56,9 +70,12 @@ def parse_args():
     p.add_argument("--memory", default="4g", help="Spark driver memory")
     p.add_argument("--cores", type=int, default=6, help="processor cores for Spark")
     p.add_argument("--max-hours", type=float, default=8, help="don't start a longer training")
+    p.add_argument("--publish", action="store_true", help="also update the website's results page")
     args = p.parse_args()
     if not 0 < args.sample <= 1:
         p.error("--sample must be above 0 and at most 1")
+    if args.publish and (args.sample < 1 or Path(args.data).name != "ml-32m"):
+        p.error("--publish is only for all users of ml-32m. evaluate.py publishes the small dataset")
     return args
 
 
@@ -235,6 +252,40 @@ def popular_lists(spark, train, users, k):
     return spark.createDataFrame(rows, "userId INT, movieId INT, rank INT")
 
 
+def published_results(folder, name, k):
+    """The totals for the results page, from the files that the steps saved."""
+    saved = {s: json.loads((folder / f"{s}.json").read_text()) for s in STEPS}
+    facts = {s: saved[s]["facts"] for s in STEPS}
+    scores, tastes = facts["scores"], facts["tastes"]
+    return {
+        "name": name,
+        "size": {key: facts["ratings"][key] for key in ("ratings", "users", "movies")}
+        | {"movies_listed": tastes["movies_listed"]},
+        "k": k,
+        "train_ratings": facts["split"]["train_ratings"],
+        "test_ratings": facts["split"]["test_ratings"],
+        "users_scored": scores["users"],
+        "users_without_high_rating": scores["users_without_high_rating"],
+        "settings_from": SETTINGS_FROM,
+        "run": {
+            "seconds": round(sum(saved[s]["seconds"] for s in TEST)),
+            "peak_memory_mb": max(saved[s]["peak_memory_mb"] for s in TEST),
+            "ratings_learned": facts["split"]["used_by_als"],
+        },
+        "models": {
+            ours: {
+                "precision": scores["models"][name]["precision"],
+                "ndcg": scores["models"][name]["ndcg"],
+                "users_with_hit": tastes["users_with_hit"][name],
+                "movies_recommended": scores["models"][name]["movies"],
+            }
+            for ours, name in (("popularity", "popularity"), ("new", "als"))
+        },
+        "new_against": {"popularity": scores["als_against_popularity"]},
+        "tastes": tastes["tastes"],
+    }
+
+
 def show(scores):
     models, gain = scores["models"], scores["als_against_popularity"]
     print(f"\n=== {scores['users']:,} test users ===")
@@ -393,6 +444,31 @@ def main():
             "als_against_popularity": compare(precision, ndcg, "als", "popularity"),
         }
 
+    def tastes():
+        genres = load_genres(data)
+        by_genre = movie_genres(spark, genres)
+        fans = user_tastes(table("train"), by_genre, test_users()).cache()
+        users = {r["genre"]: r["count"] for r in fans.groupBy("genre").count().collect()}
+        hits, in_genre = {}, {}
+        for name, saved in (("popularity", "popular_lists"), ("als", "als_lists")):
+            recs = table(saved)
+            found = recs.join(table("relevant"), ["userId", "movieId"])
+            hits[name] = found.select("userId").distinct().count()
+            in_genre[name] = genre_movies(recs, fans, by_genre)
+        return {
+            "movies_listed": len(genres),
+            "users_with_hit": hits,
+            "tastes": [
+                {
+                    "genre": genre,
+                    "users": n,
+                    "popularity": round(in_genre["popularity"].get(genre, 0) / n, 4),
+                    "new": round(in_genre["als"].get(genre, 0) / n, 4),
+                }
+                for genre, n in sorted(users.items(), key=lambda x: (-x[1], x[0]))
+            ],
+        }
+
     size = run.step("ratings", prepare)
     print(f"    {size['ratings']:,} ratings, {size['users']:,} users, {size['movies']:,} movies")
     facts = run.step("split", split)
@@ -401,6 +477,8 @@ def main():
     run.step("train", train)
     run.step("lists", lists)
     show(run.step("scores", scores))
+    print()
+    run.step("tastes", tastes)
 
     spark.stop()
     shutil.rmtree(temporary, ignore_errors=True)
@@ -408,13 +486,16 @@ def main():
     total = 0
     for name in STEPS:
         s = json.loads((folder / f"{name}.json").read_text())
-        total += s["seconds"]
+        total += s["seconds"] if name in TEST else 0
         print(
             f"{name:12}{duration(s['seconds']):>9}{s['peak_memory_mb'] / 1024:>7.1f} GB"
             f"{s['least_free_mb'] / 1024:>9.1f} GB{s['peak_temporary_mb'] / 1000:>8.1f} GB"
         )
-    print(f"{'Total':12}{duration(total):>9}")
+    print(f"{'Total':12}{duration(total):>9}  without tastes")
     print(f"Saved in {folder}, {folder_mb(folder) / 1000:.2f} GB")
+    if args.publish:
+        publish(published_results(folder, data.name, args.k))
+        print(f"Published to {PUBLISHED}")
 
 
 if __name__ == "__main__":
