@@ -72,7 +72,7 @@ Press Ctrl+C to stop. Logs are in `logs/`.
 - The website's own model is trained on the small dataset. The 32M run only tests the method, with settings chosen on the small dataset.
 - About half of the test users still got no movie they went on to like.
 - Fans of documentaries got almost none of them.
-- It runs on one machine. Before going public, it needs HTTPS and a limit on how fast guests can be created.
+- It runs on one machine. [How to put it online](docs/deploy.md)
 
 ## Data credits
 

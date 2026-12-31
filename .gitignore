@@ -12,6 +12,10 @@ node_modules/
 next-env.d.ts
 *.tsbuildinfo
 
+# Copies of the public website's guest data
+backups/
+
 # Secrets
 .env
 .env.*
+!.env.example

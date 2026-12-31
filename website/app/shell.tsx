@@ -12,7 +12,6 @@ import Snackbar from "@mui/material/Snackbar";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
@@ -123,27 +122,17 @@ function Header() {
 export function ApiDown() {
   return (
     <Alert severity="error" variant="outlined">
-      Can&apos;t reach the API. Start it with <code>uvicorn step4_api:app --reload</code>, then refresh this page.
+      {process.env.NODE_ENV === "development" ? (
+        <>Can&apos;t reach the API. Start it with <code>uvicorn step4_api:app --reload</code>, then refresh this page.</>
+      ) : (
+        "The movies can't be loaded right now. Please try again in a minute."
+      )}
     </Alert>
   );
 }
 
-/** TMDB asks for its logo and this exact sentence. */
-function Credit() {
-  return (
-    <Container component="footer" maxWidth="lg" sx={{ pb: 5 }}>
-      <Stack direction="row" sx={{ pt: 3, gap: 2, alignItems: "center", borderTop: 1, borderColor: "divider" }}>
-        <Image src="/tmdb.svg" alt="TMDB" width={123} height={16} style={{ flexShrink: 0 }} />
-        <Typography variant="body2" color="text.secondary">
-          This product uses the TMDB API but is not endorsed or certified by TMDB.
-        </Typography>
-      </Stack>
-    </Container>
-  );
-}
-
 /** What every page shares: the header, the footer and messages. */
-export default function Shell({ children }: { children: React.ReactNode }) {
+export default function Shell({ footer, children }: { footer: React.ReactNode; children: React.ReactNode }) {
   const start = useStore((s) => s.start);
   // While movies are being found, the home page says so itself
   const updating = useStore((s) => !s.finding && (s.pending.length > 0 || !!s.recs?.refreshing));
@@ -167,7 +156,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       <Container component="main" maxWidth="lg" sx={{ py: { xs: 3, md: 4 }, pb: 10 }}>
         {children}
       </Container>
-      <Credit />
+      {footer}
       <Snackbar open={updating && !undo && !message} message="Updating your recommendations…" />
       {undo && (
         <Snackbar

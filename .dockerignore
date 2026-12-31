@@ -1,0 +1,4 @@
+# Only the Python code goes into the image: no MovieLens files, results or secrets
+*
+!*.py
+!requirements.txt

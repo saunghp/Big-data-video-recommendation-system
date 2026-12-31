@@ -3,6 +3,7 @@ The offline job: retrain on everything, including new likes, and publish the res
 
     python retrain.py                    run once now
     python retrain.py --every-hours 24   keep running, and retrain once a day
+    python retrain.py --at 04:00         keep running, and retrain at this time every day
 
 Steps 1 and 2 measure how good the model is, so they hold back 20% of the ratings.
 This job makes the model that the website uses, so it learns from all of them.
@@ -21,7 +22,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import psycopg
@@ -49,7 +50,10 @@ def parse_args():
     p.add_argument("--k", type=int, default=50,
                    help="recommendations per user. The website shows 10, the rest fill gaps")
     p.add_argument("--memory", default="2g", help="Spark driver memory")
-    p.add_argument("--every-hours", type=float, help="keep running and retrain this often")
+    repeat = p.add_mutually_exclusive_group()
+    repeat.add_argument("--every-hours", type=float, help="keep running and retrain this often")
+    repeat.add_argument("--at", type=lambda text: datetime.strptime(text, "%H:%M").time(),
+                        help="keep running and retrain at this time of the day, like 04:00")
     return p.parse_args()
 
 
@@ -168,28 +172,43 @@ def run_once(args):
     print(f"Published the new model at {datetime.now():%Y-%m-%d %H:%M}", flush=True)
 
 
+def next_run(args, production):
+    if args.at:
+        # A run that was missed because the computer was off is skipped
+        due = datetime.combine(datetime.now(), args.at)
+        if due <= datetime.now():
+            due += timedelta(days=1)
+        return due.timestamp()
+    # A run that was missed starts right away
+    last = production.lstat().st_mtime if production.is_symlink() else 0
+    return last + args.every_hours * 3600
+
+
 def run_forever(args):
     """Each run is a separate process, so Spark gives its memory back in between."""
     command = [sys.executable, __file__]
     for name in ("data", "out", "db", "k", "memory"):
         command += [f"--{name}", str(getattr(args, name))]
     production = Path(args.out) / "production"
+    # Without a model the website has nothing to show, so the first run never waits
+    due = next_run(args, production) if production.is_symlink() else time.time()
     while True:
-        # A run that was missed because the computer was off starts right away
-        last = production.lstat().st_mtime if production.is_symlink() else 0
-        due = last + args.every_hours * 3600
         if due > time.time():
             print(f"Next retrain: {datetime.fromtimestamp(due):%Y-%m-%d %H:%M}", flush=True)
             while due > time.time():
                 time.sleep(min(60, max(0.1, due - time.time())))
-        if subprocess.run(command).returncode != 0:
+        if args.at and time.time() - due > 3600:  # the computer was asleep
+            due = next_run(args, production)
+        elif subprocess.run(command).returncode == 0:
+            due = next_run(args, production)
+        else:
             print("Retraining failed. The website keeps the old model. Retry in 1 hour.", flush=True)
-            time.sleep(3600)
+            due = time.time() + 3600
 
 
 if __name__ == "__main__":
     arguments = parse_args()
     try:
-        run_forever(arguments) if arguments.every_hours else run_once(arguments)
+        run_forever(arguments) if arguments.every_hours or arguments.at else run_once(arguments)
     except KeyboardInterrupt:
         print("\nStopped")

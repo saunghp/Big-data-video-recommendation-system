@@ -24,15 +24,18 @@ import redis
 from confluent_kafka import KafkaException, Producer
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
+from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, BeforeValidator, Field
 
+import limits
 from guests import (
     KEEP_DAYS,
     create_guest,
     create_guests_table,
     delete_guests,
+    delete_old_guests,
     find_guest,
     lock_guests,
 )
@@ -68,11 +71,30 @@ async def lifespan(app):
         create_likes_table(conn)
         create_dismissed_table(conn)
         create_guests_table(conn)
+        # The retrain does this too, but it only runs if the computer is on at that time
+        delete_old_guests(conn)
     yield
     pool.close()
 
 
 app = FastAPI(title="Video Recommendation API", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def limit_requests(request: Request, call_next):
+    limits.new_guests.forget_old()  # so that addresses are forgotten on time
+    who = limits.visitor(request)
+    limiter = limits.page_requests if request.url.path == "/allow" else limits.api_requests
+    if who and not limiter.allow(who):
+        return JSONResponse(
+            {"detail": "Too many requests"}, 429, {"Retry-After": "60", "Cache-Control": "no-store"}
+        )
+    return await call_next(request)
+
+
+@app.get("/allow", status_code=204, include_in_schema=False)
+def allow():
+    """Caddy asks this before it sends a visitor to a page, so that pages are limited too."""
 
 
 def query(sql, params=()):
@@ -256,12 +278,18 @@ def check_movie(movie_id):
         raise HTTPException(404, "Movie not found")
 
 
-def send_likes(response, guest, movies, event_type, ts, **data):
+def new_guest(conn, request):
+    if not limits.may_create_guest(request):
+        raise HTTPException(429, "Too many new guests")
+    return create_guest(conn)
+
+
+def send_likes(request, response, guest, movies, event_type, ts, **data):
     """Send an event that likes these movies. The first one creates the guest."""
     code = None
     if guest is None:  # Spark only accepts likes from guests that exist
         with pool.connection() as conn:
-            guest, code = create_guest(conn)
+            guest, code = new_guest(conn, request)
     if not send_and_wait(event_type, guest, ts, **data):
         if code:
             with pool.connection() as conn:
@@ -276,18 +304,18 @@ def send_likes(response, guest, movies, event_type, ts, **data):
 
 
 @me.post("/likes", status_code=202)
-def like(body: Like, response: Response, guest: Guest):
+def like(body: Like, request: Request, response: Response, guest: Guest):
     """Send a like to Kafka. Spark picks it up and updates the recommendations."""
     check_movie(body.movie_id)
     ts = now_ms()
     liked_at = ts if body.liked_at is None else min(body.liked_at, ts)
     data = {"movie_id": body.movie_id, "liked_at": liked_at}
-    send_likes(response, guest, [body.movie_id], "like", ts, **data)
+    send_likes(request, response, guest, [body.movie_id], "like", ts, **data)
     return {"ts": ts, "liked_at": liked_at}
 
 
 @me.post("/picks", status_code=202)
-def save_picks(body: Picks, response: Response, guest: Guest):
+def save_picks(body: Picks, request: Request, response: Response, guest: Guest):
     """Several likes and removals as one event, so that the page updates once."""
     liked = list(dict.fromkeys(body.liked))
     removed = [m for m in dict.fromkeys(body.removed) if m not in liked]
@@ -297,7 +325,7 @@ def save_picks(body: Picks, response: Response, guest: Guest):
     if known[0]["n"] != len(liked):
         raise HTTPException(404, "Movie not found")
     ts = now_ms()
-    send_likes(response, guest, liked, "picks", ts, liked=liked, removed=removed)
+    send_likes(request, response, guest, liked, "picks", ts, liked=liked, removed=removed)
     return {"ts": ts}
 
 
@@ -334,7 +362,7 @@ def unlike(movie_id: MovieId, guest: Guest):
 
 
 @me.put("/dismissed/{movie_id}", status_code=204)
-def dismiss(movie_id: MovieId, response: Response, guest: Guest):
+def dismiss(movie_id: MovieId, request: Request, response: Response, guest: Guest):
     """Not interested. Only hides the movie, so it does not need Kafka or Spark."""
     check_movie(movie_id)
     if guest and query(
@@ -344,7 +372,7 @@ def dismiss(movie_id: MovieId, response: Response, guest: Guest):
     code = None
     with pool.connection() as conn:
         if guest is None:
-            guest, code = create_guest(conn)
+            guest, code = new_guest(conn, request)
         elif not lock_guests(conn, [guest]):
             raise HTTPException(409, "The guest was just deleted")
         conn.execute(

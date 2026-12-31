@@ -1,0 +1,185 @@
+# The public website on one server. docs/deploy.md explains how to use it.
+# To run the project on your own computer, use start.sh instead.
+name: video-recommender-prod
+
+x-service: &service
+  restart: unless-stopped # also after a crash or when the server starts
+  init: true # passes on the stop signal
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+x-python: &python
+  <<: *service
+  image: video-recommender-python
+  build: .
+
+# Every program that uses PostgreSQL reads these by itself
+x-postgres: &postgres
+  PGHOST: db
+  PGUSER: postgres
+  PGDATABASE: video_recommender
+  PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
+x-python-env: &python-env
+  <<: *postgres
+  TZ: Asia/Singapore
+  KAFKA_SERVERS: kafka:9092
+  REDIS_URL: redis://redis:6379
+
+x-stores: &stores
+  db: { condition: service_healthy }
+  redis: { condition: service_healthy }
+  kafka: { condition: service_started }
+
+services:
+  # The only program that visitors can reach
+  caddy:
+    <<: *service
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${DUCKDNS_NAME:?Set DUCKDNS_NAME in .env}.duckdns.org
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data # the HTTPS certificate
+    networks: [front]
+    mem_limit: 128m
+
+  duckdns:
+    <<: *service
+    image: curlimages/curl:8.17.0
+    entrypoint: ["sh", "/duckdns.sh"]
+    environment:
+      DUCKDNS_NAME: ${DUCKDNS_NAME}
+      DUCKDNS_TOKEN: ${DUCKDNS_TOKEN:?Set DUCKDNS_TOKEN in .env}
+    volumes: ["./deploy/duckdns.sh:/duckdns.sh:ro"]
+    networks: [front]
+    mem_limit: 64m
+
+  web:
+    <<: *service
+    image: video-recommender-web
+    build: ./website
+    environment:
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+    networks: [front]
+    mem_limit: 512m
+
+  api:
+    <<: *python
+    command: uvicorn step4_api:app --host 0.0.0.0 --no-access-log
+    environment:
+      <<: *python-env
+      SITE_URLS: https://${DUCKDNS_NAME}.duckdns.org
+      LIMIT_VISITORS: "1"
+    depends_on: *stores
+    networks: [front, back]
+    mem_limit: 384m
+
+  stream:
+    <<: *python
+    command: python step5_stream.py --memory 512m
+    stop_signal: SIGINT # the same as Ctrl+C
+    environment: *python-env
+    depends_on: *stores
+    volumes: ["output:/app/output"]
+    networks: [back]
+    mem_limit: 1200m
+
+  retrain:
+    <<: *python
+    command: python retrain.py --at 04:00 --memory 1g
+    stop_signal: SIGINT
+    environment:
+      <<: *python-env
+      TINI_KILL_PROCESS_GROUP: "1" # also stops a run that is in progress
+    depends_on: *stores
+    volumes:
+      - output:/app/output
+      - type: bind
+        source: ./data/ml-latest-small
+        target: /app/data/ml-latest-small
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [back]
+    mem_limit: 3g
+
+  backup:
+    <<: *service
+    image: postgres:18-alpine
+    entrypoint: ["sh", "/backup.sh"]
+    environment:
+      <<: *postgres
+      TZ: Asia/Singapore
+    depends_on:
+      db: { condition: service_healthy }
+    volumes:
+      - ./deploy/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+    networks: [back]
+    mem_limit: 128m
+
+  db:
+    <<: *service
+    image: postgres:18-alpine
+    environment:
+      <<: *postgres
+      PGHOST: "" # inside this container, use the local socket
+      POSTGRES_DB: video_recommender
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    healthcheck:
+      test: pg_isready -h 127.0.0.1
+      interval: 5s
+      retries: 20
+    volumes: ["db-data:/var/lib/postgresql"]
+    networks: [back]
+    mem_limit: 512m
+    shm_size: 128m
+
+  kafka:
+    <<: *service
+    image: apache/kafka:4.1.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://localhost:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_HOURS: 24
+      KAFKA_LOG_ROLL_MS: 3600000
+    volumes: ["kafka-data:/var/lib/kafka/data"]
+    networks: [back]
+    mem_limit: 768m
+
+  redis:
+    <<: *service
+    image: redis:8-alpine
+    command: redis-server --appendonly yes --maxmemory 96mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: redis-cli ping
+      interval: 5s
+      retries: 20
+    volumes: ["redis-data:/data"]
+    networks: [back]
+    mem_limit: 192m
+
+networks:
+  front:
+  back:
+    internal: true # no way in or out
+
+volumes:
+  caddy-data:
+  db-data:
+  kafka-data:
+  redis-data:
+  output:

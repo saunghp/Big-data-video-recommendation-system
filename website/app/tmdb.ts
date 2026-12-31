@@ -11,10 +11,13 @@ type Video = { site: string; type: string; official: boolean; key: string };
 
 export const hasKey = () => !!process.env.TMDB_API_KEY;
 
-/** What TMDB knows about a movie, or null if TMDB doesn't have it. Throws if TMDB can't be reached. */
+/**
+ * What TMDB knows about a movie, or null if TMDB doesn't have it. Throws if TMDB can't be reached.
+ * This is only for showing: never use it to train a model or to rank movies.
+ */
 export async function getDetails(tmdbId: number): Promise<Details | null> {
   "use cache";
-  cacheLife("weeks");
+  cacheLife("weeks"); // at most 30 days. TMDB does not allow more than 6 months
 
   // The key is part of this URL, so never log the URL or send it to the browser
   const url = `https://api.themoviedb.org/3/movie/${tmdbId}?append_to_response=videos&api_key=${process.env.TMDB_API_KEY}`;

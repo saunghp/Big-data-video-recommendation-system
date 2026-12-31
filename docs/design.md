@@ -83,7 +83,9 @@ The browser only talks to Next.js, which forwards `/backend/...` to FastAPI at `
 
 **Deleting.** "Reset choices" on the My likes page removes the guest, likes, dismissals and lists in one transaction. The stream locks the guest while it saves a like, and drops likes from guests that no longer exist, so a like that is still in Kafka can't bring data back. The retrain job also deletes guests who have not visited for 90 days, before it trains.
 
-Two copies last longer: Kafka keeps messages for about a day, and the files of the last two training runs include guests with 20 or more likes.
+The API also deletes guests who have not visited for 90 days when it starts, because the retrain only runs if the computer is on at that time.
+
+Three copies last longer: Kafka keeps messages for about a day, the public server keeps backups for 7 days, and the files of the last two training runs include guests with 20 or more likes.
 
 ### Spark's place in Kafka
 
@@ -162,8 +164,48 @@ Dismissing a movie writes one row to PostgreSQL, and the API leaves that movie o
 | FastAPI | Title, year, genres and similar movies | The page shows an error with a retry button |
 | TMDB | Image, description, length and trailer | The page leaves these out |
 
-- Only the Next.js server calls the TMDB API, so the key never reaches the browser. Answers are cached for weeks, and errors are not cached.
+- Only the Next.js server calls the TMDB API, so the key never reaches the browser. Errors are not cached.
 - Nothing is loaded from YouTube until the visitor presses Play.
+
+### TMDB data
+
+TMDB is optional. Without `TMDB_API_KEY`, the website draws its own artwork, leaves out descriptions, lengths and trailers, and sends nothing to TMDB.
+
+- **Only for showing.** TMDB data is never used to train a model, to rank movies or to choose what somebody sees. The models and the ranking use only MovieLens ratings and guests' likes. TMDB answers stay in the Next.js server and are never written to PostgreSQL, Redis, Kafka or the training files. PostgreSQL has each movie's TMDB number, which comes from MovieLens.
+- **Cached for at most 30 days.** Answers are only in the website's memory, so a restart also clears them. A browser keeps a photo's address for one day. TMDB allows 6 months.
+- **Credit.** With a key, every page shows TMDB's logo and notice. Without one, neither is shown.
+- **Terms.** TMDB's terms forbid using its data "in connection with" a machine learning application. Showing it next to recommendations may count as that, so the public website should have TMDB's permission before it gets a key.
+
+## Public server
+
+[deploy.md](deploy.md) has the steps. `compose.prod.yml` runs everything on one server, and `start.sh` stays the way to run it on a laptop.
+
+```mermaid
+flowchart LR
+  V[Visitor] -->|"HTTPS, ports 80 and 443"| C[Caddy]
+  C --> W[Next.js]
+  C -->|/backend| A[FastAPI]
+  W --> A
+  W -.->|optional| T[TMDB]
+  subgraph back ["Private network, no internet"]
+    P[(PostgreSQL)]
+    R[(Redis)]
+    K[Kafka]
+    S[Spark stream]
+    J[Daily retrain]
+    B[Daily backup]
+  end
+  A --> P & R & K
+  K --> S --> P & R
+  J --> P
+  B --> P
+```
+
+- **Private parts.** Only Caddy opens ports. The website can't reach the databases, and Spark's web pages are off.
+- **Limits per IP address.** 10 new guests an hour, 600 API requests a minute, and 1,200 pages and photos a minute. All visitors together can start 1,000 guests a day. `limits.py` counts them in memory only, so no address is saved to a disk. Caddy replaces the address header that a visitor sends, so it can't be faked.
+- **Search engines.** Every answer has the header `X-Robots-Tag: noindex, nofollow`. There is no `robots.txt` that blocks them, because then they could not read this.
+- **Retrain.** It runs at 4:00, Singapore time. A run that was missed because the server was off is skipped. On a laptop, `start.sh` still retrains every 24 hours and catches up.
+- **Secrets.** They are in `.env` on the server. Each program only gets the ones it needs, and the Docker images contain no secrets and no MovieLens files.
 
 ## Recommendation algorithm
 
@@ -352,4 +394,4 @@ Redis has one key per guest, `recs:user:<id>`, with up to 50 live recommendation
 - **Dismissals only hide:** they do not push similar movies down. That would need its own evaluation.
 - **Single machine:** Spark and Kafka each run on one node here. Both are designed to run on clusters.
 - **One browser per guest:** clearing cookies or changing device starts a new guest.
-- **Before going public:** it needs HTTPS and a limit on how fast guests can be created.
+- **One server:** if it stops, the website is offline, and likes that arrive at that moment are lost.

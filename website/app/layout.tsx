@@ -1,6 +1,7 @@
 import { AppRouterCacheProvider } from "@mui/material-nextjs/v16-appRouter";
 import type { Metadata } from "next";
 import { Geist } from "next/font/google";
+import Footer from "./footer";
 import Providers from "./providers";
 import Shell from "./shell";
 
@@ -17,7 +18,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body>
         <AppRouterCacheProvider>
           <Providers>
-            <Shell>{children}</Shell>
+            <Shell footer={<Footer />}>{children}</Shell>
           </Providers>
         </AppRouterCacheProvider>
       </body>

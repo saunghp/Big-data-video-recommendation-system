@@ -1,0 +1,39 @@
+{
+	admin off
+	servers {
+		protocols h1 h2 # HTTP/3 would need another open port
+	}
+	# Errors are logged without the visitor's address, cookie or page
+	log {
+		format filter {
+			request delete
+		}
+	}
+}
+
+{$SITE_ADDRESS} {
+	encode
+	header {
+		X-Robots-Tag "noindex, nofollow" # asks search engines not to list the website
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Straight to the API, which counts the requests per visitor
+	handle_path /backend/* {
+		request_body {
+			max_size 100KB
+		}
+		reverse_proxy api:8000
+	}
+
+	handle {
+		# These make the website call the API or TMDB, so the API counts them too
+		@work path /api/* /movie/* /demo/*
+		forward_auth @work api:8000 {
+			uri /allow
+		}
+		reverse_proxy web:3000
+	}
+}

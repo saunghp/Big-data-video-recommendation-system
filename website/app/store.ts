@@ -71,9 +71,18 @@ type State = {
   clearMessage: () => void;
 };
 
+let limited = false; // the last answer was that there are too many requests
+
+/** What to do about an error. Only developers can start programs. */
+function advice(forDevelopers: string) {
+  if (limited) return "There were too many requests from your network. Please try again later.";
+  return process.env.NODE_ENV === "development" ? forDevelopers : "Please try again in a minute.";
+}
+
 // The browser adds the guest's cookie by itself. Code on this page can't read it.
 async function call<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch("/backend" + path, options);
+  limited = res.status === 429;
   if (!res.ok) throw new Error(`API returned ${res.status}`);
   return res.status === 204 ? (undefined as T) : res.json();
 }
@@ -203,7 +212,7 @@ export const useStore = create<State>((set, get) => {
     if (get().pending.length > 0) {
       set({
         pending: [],
-        message: "The update is taking too long. Check that step5_stream.py is running.",
+        message: `The update is taking too long. ${advice("Check that step5_stream.py is running.")}`,
       });
     }
   }
@@ -285,7 +294,7 @@ export const useStore = create<State>((set, get) => {
       if (sent) return;
       set((s) => ({
         dismissed: wasDismissed ? [...s.dismissed, id] : s.dismissed,
-        message: "The like wasn't sent. Check that the API and Kafka are running.",
+        message: `The like wasn't sent. ${advice("Check that the API and Kafka are running.")}`,
       }));
     },
 
@@ -295,7 +304,7 @@ export const useStore = create<State>((set, get) => {
       if (await changeLike(removed, `/me/likes/${movie.movie_id}`, () => ({ method: "DELETE" }))) return;
       set((s) => ({
         undo: s.undo?.removed === removed ? null : s.undo,
-        message: "The like wasn't removed. Check that the API and Kafka are running.",
+        message: `The like wasn't removed. ${advice("Check that the API and Kafka are running.")}`,
       }));
     },
 
@@ -328,7 +337,7 @@ export const useStore = create<State>((set, get) => {
       changing.delete(id);
       if (saved) return loadRecs();
       show(!dismissed);
-      set({ undo: null, message: "Your choice wasn't saved. Check that the API is running." });
+      set({ undo: null, message: `Your choice wasn't saved. ${advice("Check that the API is running.")}` });
     },
 
     clearUndo: () => set({ undo: null }),
@@ -366,7 +375,7 @@ export const useStore = create<State>((set, get) => {
         waitForUpdate();
         return true;
       } catch {
-        set({ message: "Your movies weren't saved. Check that the API and Kafka are running." });
+        set({ message: `Your movies weren't saved. ${advice("Check that the API and Kafka are running.")}` });
         return false;
       }
     },
@@ -388,7 +397,7 @@ export const useStore = create<State>((set, get) => {
         set((s) => ({ undo: null, message: "", likes: null, pending: s.pending.filter((change) => !before.includes(change)) }));
         await loadRecs();
       } catch {
-        set({ message: "Your data wasn't deleted. Check that the API and Redis are running." });
+        set({ message: `Your data wasn't deleted. ${advice("Check that the API and Redis are running.")}` });
       }
     },
 
