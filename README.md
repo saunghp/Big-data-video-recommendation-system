@@ -22,10 +22,58 @@ How I measured [the model](docs/design.md#evaluation) and [the times](docs/desig
  
 ## Screenshots
  
-| Home page | Demo profile | Model results |
-|---|---|---|
-| ![Home page with a top pick and a row of movies, each with the reason it was chosen](docs/images/home.jpg) | ![A MovieLens user's favourite crime movies next to what the model recommends](docs/images/demo-profile.jpg) | ![Results page: 54% of users got a movie they went on to like](docs/images/results.jpg) |
-| Each pick says why it is there | What a real, anonymous MovieLens user liked, and what the model suggests | Scores, and where the model falls short |
+The frontend is built with Next.js, TypeScript, MUI and Zustand.
+ 
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Choose a mood and movies</b><br>
+      New visitors pick a mood and at least three movies they like.<br><br>
+      <img src="docs/images/choose.jpg" alt="Exciting movies to choose from, with four picked and a button to show the recommendations">
+    </td>
+    <td width="50%" valign="top">
+      <b>Home page</b><br>
+      Each recommendation says which liked movie it is based on.<br><br>
+      <img src="docs/images/home.jpg" alt="Home page with Fight Club as the top pick and a row of exciting movies, each with a reason">
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Movie page</b><br>
+      Details and a trailer, with a button to like the movie.<br><br>
+      <img src="docs/images/movie.jpg" alt="Page for The Matrix with its year, genres, length, description and trailer">
+    </td>
+    <td width="50%" valign="top">
+      <b>My likes</b><br>
+      Every liked movie in one place. Click a heart to remove one.<br><br>
+      <img src="docs/images/likes.jpg" alt="My likes page with a grid of liked movies, each with a filled heart">
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Demo profile</b><br>
+      What a real, anonymous MovieLens user liked, next to what the model suggests.<br><br>
+      <img src="docs/images/demo-profile.jpg" alt="Demo profile of a crime fan, with a row of favourites above a row of recommendations">
+    </td>
+    <td width="50%" valign="top">
+      <b>Model results</b><br>
+      How often the model finds a movie people like, compared with showing popular ones.<br><br>
+      <img src="docs/images/results.jpg" alt="Results page: 54% of users got a movie they went on to like, against 33% with popular movies">
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top" align="center">
+      <b>Home page on a phone</b><br>
+      The same page on a small screen.<br><br>
+      <img src="docs/images/phone-home.jpg" alt="Home page on a phone, with Fight Club as the top pick and buttons that fit the screen" width="260">
+    </td>
+    <td width="50%" valign="top" align="center">
+      <b>Movie page on a phone</b><br>
+      Large buttons, with the description underneath.<br><br>
+      <img src="docs/images/phone-movie.jpg" alt="Page for The Matrix on a phone, with a tall photo, a Liked button and the description" width="260">
+    </td>
+  </tr>
+</table>
  
 ## How it works
  
