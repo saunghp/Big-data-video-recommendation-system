@@ -3,6 +3,7 @@ import Container from "@mui/material/Container";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import Image from "next/image";
+import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import { hasKey } from "./tmdb";
@@ -24,7 +25,19 @@ async function Credit() {
 export default function Footer() {
   return (
     <Container component="footer" maxWidth="lg" sx={{ pb: 5 }}>
-      <Box sx={{ pt: 3, borderTop: 1, borderColor: "divider" }}>
+      <Box sx={{ pt: 1.5, borderTop: 1, borderColor: "divider" }}>
+        <Box
+          sx={{
+            mb: 0.5,
+            "& a": {
+              display: "inline-flex", alignItems: "center", minHeight: 44, color: "text.primary",
+              textDecoration: "underline", textUnderlineOffset: "3px", textDecorationColor: "rgba(251, 238, 233, 0.4)",
+            },
+            "& a:hover": { textDecorationColor: "currentcolor" },
+          }}
+        >
+          <Link href="/results">How well does it work?</Link>
+        </Box>
         <Typography variant="body2" color="text.secondary">
           We save your likes and hidden movies under a random cookie, and delete them after 90 days without a visit
           (backups: up to 7 days later). To prevent abuse, your IP address stays in memory for up to an hour.
