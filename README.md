@@ -2,7 +2,7 @@
  
 A movie recommender that updates live as you like films, explains its picks, and openly shows how well its model works.
  
-**[Try the live demo](https://YOUR-NAME.duckdns.org)**, running on AWS EC2. No sign-up needed. It may be offline at times, because I stop the server to save costs.
+**[Try the live demo](https://saung-movies-recommender.duckdns.org)**, running on AWS EC2. No sign-up needed. It may be offline at times, because I stop the server to save costs.
  
 ![A new visitor picks a mood and three movies, gets a list, then likes one more movie and the list changes](docs/demo.gif)
  
