@@ -41,7 +41,7 @@ The frontend is built with Next.js, TypeScript, MUI and Zustand.
     <td width="50%" valign="top">
       <b>Movie page</b><br>
       Details and a trailer, with a button to like the movie.<br><br>
-      <img src="docs/images/movie.jpg" alt="Page for The Matrix with its year, genres, length, description and trailer">
+      <img src="docs/images/movie.jpg" alt="Page for Interstellar with its description, trailer and a row of similar movies">
     </td>
     <td width="50%" valign="top">
       <b>My likes</b><br>
